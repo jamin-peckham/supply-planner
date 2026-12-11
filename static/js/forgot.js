@@ -8,7 +8,7 @@
 // this trip yet, with one tap to add each (or all), and ✕ to skip it for this trip.
 // Items that were forgotten before carry a small flag.
 import { api } from './api.js';
-import { store, visibleItems } from './store.js';
+import { canSeeSupply, store, supplyByName, visibleItems, visibleSupplies } from './store.js';
 import { esc, initials, storage, toast } from './ui.js';
 
 const openKey = (tripId) => `forgotOpen:${tripId}`;
@@ -46,7 +46,7 @@ export function reminders(trip) {
   const skipped = new Set(trip.skipped_reminders ?? []);
   return [...forgottenElsewhere(trip.id)]
     .map(([id, trips]) => ({ supply: store.maps.supplies.get(id), trips }))
-    .filter(({ supply }) => supply && !supply.archived && !onTrip.has(supply.id) && !skipped.has(supply.id))
+    .filter(({ supply }) => supply && canSeeSupply(supply) && !supply.archived && !onTrip.has(supply.id) && !skipped.has(supply.id))
     .sort((a, b) => a.supply.display_name.localeCompare(b.supply.display_name, undefined, { sensitivity: 'base' }));
 }
 
@@ -80,7 +80,7 @@ function panelHtml(trip) {
         <button type="button" class="btn-close" data-act="forgot-remove" data-id="${f.id}" aria-label="Remove ${esc(name)}"></button></span>`;
     })
     .join('');
-  const options = store.supplies
+  const options = visibleSupplies()
     .filter((s) => !s.archived && !entryFor(trip, s.id))
     .map((s) => `<option value="${esc(s.display_name)}"></option>`)
     .join('');
@@ -129,7 +129,7 @@ const tripPath = () => `/trips/${store.trip.id}`;
 /** Log a forgotten supply by id, or by name (new names join the library). */
 export async function logForgotten(ref) {
   const body = ref.supply_id ? { supply_id: ref.supply_id } : { new_name: ref.name };
-  const known = ref.supply_id || store.supplies.some((s) => s.display_name.toLowerCase() === ref.name.toLowerCase());
+  const known = ref.supply_id || !!supplyByName(ref.name);
   store.setTrip(await api.post(`${tripPath()}/forgotten`, { ...body, by: store.currentUserId }));
   if (!known) await store.loadAll(); // a new library supply: refresh so the sidebar shows it
 }
@@ -139,7 +139,7 @@ export async function submitForgot(form) {
   const name = input.value.trim();
   if (!name) return;
   input.value = '';
-  const match = store.supplies.find((s) => !s.archived && s.display_name.toLowerCase() === name.toLowerCase());
+  const match = supplyByName(name);
   await logForgotten(match ? { supply_id: match.id } : { name });
 }
 

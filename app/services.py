@@ -98,6 +98,9 @@ def delete_user(db: Database, user_id: str) -> None:
                 or any(m.owner_id == user_id for m in trip.meals)
             ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
+        for supply in db.supplies.all():
+            if supply.personal_to == user_id:  # nobody else could see or use it
+                delete_supply(db, supply.id)
         db.users.delete(user_id)
 
 
@@ -183,29 +186,59 @@ def delete_category(db: Database, category_id: str) -> None:
 # --- Supplies ----------------------------------------------------------------
 
 
+def visible_to(supply: Supply, viewer_id: str | None) -> bool:
+    """Shared supplies are everyone's; a personal one only shows up for its owner."""
+    return not supply.personal_to or supply.personal_to == viewer_id
+
+
 def create_supply(db: Database, body: SupplyIn) -> Supply:
     with db.lock:
         _require(db.categories, body.default_category_id, "Category")
+        if body.personal_to:
+            _require(db.users, body.personal_to, "User")
         return db.supplies.save(Supply(**body.model_dump()))
 
 
-def find_or_create_supply(db: Database, name: str, category_id: str | None) -> Supply:
-    """Reuse a library supply by (case-insensitive) name, un-archiving it if needed."""
+def find_or_create_supply(
+    db: Database, name: str, category_id: str | None, viewer_id: str | None = None, personal: bool = False
+) -> Supply:
+    """Reuse a library supply by (case-insensitive) name, un-archiving it if needed.
+
+    Only supplies `viewer_id` can see are reused: someone else's personal supply of the
+    same name is left alone. A new supply is the viewer's own when `personal` is set.
+    """
     with db.lock:
-        existing = _find_by_name(db.supplies, name)
+        key = name.strip().casefold()
+        named = [s for s in db.supplies.all() if s.display_name.casefold() == key and visible_to(s, viewer_id)]
+        # Prefer the viewer's own supply over a shared one of the same name.
+        existing = next((s for s in named if s.personal_to), None) or next(iter(named), None)
         if existing:
             if existing.archived:
                 existing = db.supplies.save(existing.model_copy(update={"archived": False}))
             return existing
         return create_supply(
-            db, SupplyIn(display_name=name, default_category_id=category_id or UNCATEGORIZED_ID)
+            db,
+            SupplyIn(
+                display_name=name,
+                default_category_id=category_id or UNCATEGORIZED_ID,
+                personal_to=viewer_id if personal else None,
+            ),
         )
 
 
 def update_supply(db: Database, supply_id: str, patch: BaseModel) -> Supply:
+    """Edit a supply. `personal_to` makes it someone's own (null shares it again).
+
+    Trips that already have the supply keep their items as they are.
+    """
     with db.lock:
         if getattr(patch, "default_category_id", None):
             _require(db.categories, patch.default_category_id, "Category")
+        if "personal_to" in patch.model_fields_set:
+            supply = _require(db.supplies, supply_id, "Supply")
+            if patch.personal_to:
+                _require(db.users, patch.personal_to, "User")
+            db.supplies.save(supply.model_copy(update={"personal_to": patch.personal_to or None}))
         return _patch(db.supplies, supply_id, "Supply", patch)
 
 
@@ -430,8 +463,10 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
             supply = db.supplies.get(f.supply_id)
             if supply is None or supply.id in have:
                 continue
+            if supply.personal_to and not (body.keep_members and supply.personal_to in source.member_ids):
+                continue  # someone's own supply only comes along with them
             cid = supply.default_category_id if supply.default_category_id in db.categories else UNCATEGORIZED_ID
-            items.append(TripItem(supply_id=supply.id, category_id=cid, count=supply.default_count, per_person=supply.per_person))
+            items.append(_library_item(supply, cid, supply.default_count))
             have.add(supply.id)
             if cid not in category_ids:
                 category_ids.append(cid)
@@ -642,6 +677,19 @@ def _add_more(trip: Trip, item: TripItem, added: int, owner_id: str | None, clai
         item.count = max(item.count, item.covered())
 
 
+def _library_item(supply: Supply, category_id: str, count: int) -> TripItem:
+    """A new trip item for a library supply; someone's own supply comes with their claim."""
+    if supply.personal_to:
+        return TripItem(
+            supply_id=supply.id,
+            category_id=category_id,
+            count=count,
+            personal_to=supply.personal_to,
+            contributions=[Contribution(owner_id=supply.personal_to, count=count)],
+        )
+    return TripItem(supply_id=supply.id, category_id=category_id, count=count, per_person=supply.per_person)
+
+
 def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
     """Add a supply to the trip. Unknown names become new library supplies.
 
@@ -657,15 +705,21 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
         before = _find_item(trip, body.before_id) if body.before_id else None
         if before and body.category_id and before.category_id != body.category_id:
             raise Invalid("before_id must be an item in the target category")
+        if body.owner_id:
+            _require(db.users, body.owner_id, "User")
         if body.supply_id:
             supply = _require(db.supplies, body.supply_id, "Supply")
         elif body.new_name and body.new_name.strip():
-            supply = find_or_create_supply(db, body.new_name, body.category_id)
+            supply = find_or_create_supply(db, body.new_name, body.category_id, body.owner_id, body.personal)
         else:
             raise Invalid("supply_id or new_name is required")
-        if body.owner_id:
-            _require(db.users, body.owner_id, "User")
-        personal_to = body.owner_id if body.personal else None
+        owner_id = body.owner_id
+        if supply.personal_to:
+            # Someone's own library supply always becomes their own trip item.
+            if owner_id and owner_id != supply.personal_to:
+                raise Invalid(f"{supply.display_name} is someone's own supply; only they can bring it")
+            owner_id = supply.personal_to
+        personal_to = owner_id if body.personal or supply.personal_to else None
         if body.personal and not personal_to:
             raise Invalid("A personal item needs an owner_id")
 
@@ -682,7 +736,7 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
                 None,
             )
             if existing:
-                _add_more(trip, existing, body.count or supply.default_count, body.owner_id, claim)
+                _add_more(trip, existing, body.count or supply.default_count, owner_id, claim)
                 _check_personal(existing)
                 return
             item = TripItem(
@@ -693,8 +747,8 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
                 personal_to=personal_to,
             )
             trip.items.append(item)
-            if body.owner_id:
-                _upsert_contribution(trip, item, body.owner_id, claim.model_copy(update={"count": None}))
+            if owner_id:
+                _upsert_contribution(trip, item, owner_id, claim.model_copy(update={"count": None}))
             if body.before_id:
                 _place_items(trip, [item.id], category_id, body.before_id)
 
@@ -767,10 +821,15 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
             for s in sset.supplies:
                 if s.supply_id not in db.supplies or (s.supply_id, s.category_id) in existing:
                     continue
+                supply = db.supplies.get(s.supply_id)
+                if supply.personal_to and (
+                    supply.personal_to not in trip.member_ids
+                    or any(i.supply_id == supply.id and i.personal_to == supply.personal_to for i in trip.items)
+                ):
+                    continue  # someone's own supply: only for them, and only once
                 cid = s.category_id if s.category_id in db.categories else UNCATEGORIZED_ID
                 _ensure_category(trip, cid)
-                per_person = db.supplies.get(s.supply_id).per_person
-                trip.items.append(TripItem(supply_id=s.supply_id, category_id=cid, count=s.count, per_person=per_person))
+                trip.items.append(_library_item(supply, cid, s.count))
                 existing.add((s.supply_id, cid))
 
         return _mutate_trip(db, trip_id, apply)
@@ -989,7 +1048,7 @@ def log_forgotten(db: Database, trip_id: str, body: ForgottenIn) -> Trip:
         if body.supply_id:
             supply = _require(db.supplies, body.supply_id, "Supply")
         elif body.new_name and body.new_name.strip():
-            supply = find_or_create_supply(db, body.new_name, None)
+            supply = find_or_create_supply(db, body.new_name, None, body.by)
         else:
             raise Invalid("supply_id or new_name is required")
 
@@ -1023,15 +1082,24 @@ def forgotten_elsewhere(db: Database, trip_id: str) -> dict[str, list[Trip]]:
         return out
 
 
-def reminders(db: Database, trip_id: str) -> list[Supply]:
-    """Supplies forgotten on other trips that aren't on this one (and weren't skipped)."""
+def reminders(db: Database, trip_id: str, viewer_id: str | None = None) -> list[Supply]:
+    """Supplies forgotten on other trips that aren't on this one (and weren't skipped).
+
+    With a viewer, other people's own supplies are left out.
+    """
     with db.lock:
         trip = _require(db.trips, trip_id, "Trip")
         on_trip = {i.supply_id for i in trip.items}
         out = []
         for supply_id in forgotten_elsewhere(db, trip_id):
             supply = db.supplies.get(supply_id)
-            if supply and not supply.archived and supply_id not in on_trip and supply_id not in trip.skipped_reminders:
+            if (
+                supply
+                and not supply.archived
+                and supply_id not in on_trip
+                and supply_id not in trip.skipped_reminders
+                and (viewer_id is None or visible_to(supply, viewer_id))
+            ):
                 out.append(supply)
         return sorted(out, key=lambda s: s.display_name.casefold())
 

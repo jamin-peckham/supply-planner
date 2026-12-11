@@ -59,6 +59,13 @@ class Supply(Entity):
     per_person: bool = False  # trips need one per member instead of default_count
     notes: str = ""
     archived: bool = False
+    personal_to: str | None = None  # user whose own supply this is; hidden from everyone else
+
+    @model_validator(mode="after")
+    def _personal_not_per_person(self) -> "Supply":
+        if self.personal_to:
+            self.per_person = False  # someone's own supply is never one per member
+        return self
 
 
 class SetSupply(BaseModel):
@@ -264,6 +271,7 @@ class SupplyIn(BaseModel):
     default_count: int = Field(default=1, ge=1)
     per_person: bool = False
     notes: str = ""
+    personal_to: str | None = None  # only this user sees it in the library
 
 
 class SupplyPatch(BaseModel):
@@ -273,6 +281,7 @@ class SupplyPatch(BaseModel):
     per_person: bool | None = None
     notes: str | None = None
     archived: bool | None = None
+    personal_to: str | None = None  # make it this user's own supply; null shares it again
 
 
 class StandardSetIn(BaseModel):

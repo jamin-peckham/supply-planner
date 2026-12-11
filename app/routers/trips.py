@@ -194,9 +194,9 @@ def remove_forgotten(trip_id: str, entry_id: str) -> Trip:
 
 
 @router.get("/{trip_id}/reminders")
-def reminders(trip_id: str) -> list[Supply]:
+def reminders(trip_id: str, viewer_id: str | None = None) -> list[Supply]:
     """Supplies forgotten on other trips that aren't on this one yet."""
-    return svc.reminders(get_db(), trip_id)
+    return svc.reminders(get_db(), trip_id, viewer_id)
 
 
 @router.put("/{trip_id}/reminders")

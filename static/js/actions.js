@@ -137,6 +137,18 @@ export function entityMenu(type, id) {
       action: () => createEntity('supply', { default_category_id: id }),
     });
   }
+  if (type === 'supply' && (obj.personal_to || store.currentUserId)) {
+    const mine = !!obj.personal_to;
+    items.push({
+      label: mine ? 'Share with everyone' : 'Just for me',
+      icon: mine ? 'bi-unlock' : 'bi-lock',
+      action: async () => {
+        await api.patch(`/supplies/${id}`, mine ? { personal_to: null } : { personal_to: store.currentUserId, per_person: false });
+        await store.loadAll();
+        toast(mine ? `${obj.display_name} is shared with everyone again` : `${obj.display_name} is just for you now`);
+      },
+    });
+  }
   if (type === 'user') {
     items.push({
       label: store.currentUserId === id ? 'This is me' : 'Set as me',

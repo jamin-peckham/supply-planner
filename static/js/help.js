@@ -27,6 +27,8 @@ const PAGES = [
         and they don't count toward the group's progress.</p>
       <p class="mb-2">Turn <strong>Mine</strong> on and anything you add goes on your own list.
         Or pick <em>Just for me</em> on an item's menu, or <em>Just me</em> on a selection.</p>
+      <p class="mb-2">Library supplies can be yours too: right-click one and pick <em>Just for me</em>.
+        Only you see it in the library, and adding it to a trip always makes it your own item.</p>
       <p class="help-foot">Pick yourself under “I am” first. <em>Share with the group</em> puts an item back on the shared list.</p>`,
   },
 ];
