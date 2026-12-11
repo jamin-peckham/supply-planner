@@ -171,3 +171,52 @@ def test_update_library_defaults(seeded):
     assert result == {"updated": [{"name": "Stove", "default_category": "Kitchen"}], "ambiguous": ["Rope"]}
     result = call("update_library_defaults", trip="Lake", category="Shelter")
     assert result["updated"] == [{"name": "Rope", "default_category": "Shelter"}]
+
+
+def test_meals_and_missing_ingredients(seeded, client):
+    client.post("/api/meals", json={"display_name": "Pancakes", "ingredients": [{"name": "Flour", "amount": "2 cups"}, {"name": "Eggs", "amount": "6"}]})
+    client.patch(f"/api/trips/{seeded['id']}", json={"start_date": "2026-12-18", "end_date": "2026-12-20"})
+    plan = call(
+        "add_meals",
+        trip="Lake",
+        meals=[
+            {"name": "Pancakes", "day": 2, "slot": "breakfast", "owner": "Bob"},
+            {"name": "Chili", "day": 1, "ingredients": ["Beef, 2 lb", "Onion"]},
+        ],
+    )
+    chili, pancakes = plan["meals"]  # day order
+    assert (chili["name"], chili["day"], chili["date"], chili["slot"], chili["owner"]) == ("Chili", 1, "2026-12-18", "dinner", None)
+    assert [(x["name"], x.get("amount")) for x in chili["ingredients"]] == [("Beef", "2 lb"), ("Onion", None)]
+    assert (pancakes["date"], pancakes["owner"], pancakes["missing"]) == ("2026-12-19", "Bob", 2)
+    # New meal names are saved to the library, with their ingredients.
+    lib = {m["name"]: m for m in call("search_library", kind="meals")}
+    assert [x["name"] for x in lib["Chili"]["ingredients"]] == ["Beef", "Onion"]
+
+    meal = call("check_ingredients", trip="Lake", meal="Chili", ingredients=["onion"])
+    assert [x["checked"] for x in meal["ingredients"]] == [False, True]
+    call("check_ingredients", trip="Lake", meal="Pancakes", ingredients=["Eggs"])
+
+    missing = call("get_meals", trip="Lake", only_missing=True)
+    assert [(x["ingredient"], x["meal"], x["owner"]) for x in missing["missing_ingredients"]] == [
+        ("Beef", "Chili", None),
+        ("Flour", "Pancakes", "Bob"),
+    ]
+    assert [[x["name"] for x in m["ingredients"]] for m in missing["meals"]] == [["Beef"], ["Flour"]]
+    bobs = call("get_meals", trip="Lake", owner="Bob")
+    assert [m["name"] for m in bobs["meals"]] == ["Pancakes"] and len(bobs["missing_ingredients"]) == 1
+
+    gaps = call("trip_gaps", trip="Lake")
+    assert gaps["missing_ingredients"] == ["Beef (2 lb) — Chili, day 1 dinner", "Flour (2 cups) — Pancakes, day 2 breakfast (Bob)"]
+    assert gaps["meals_without_owner"] == ["Chili (day 1 dinner)"]
+    [trip] = call("list_trips")
+    assert (trip["totals"]["meals"], trip["totals"]["missing_ingredients"]) == (2, 2) and "meals" not in trip
+
+    call("check_ingredients", trip="Lake", meal="Chili")  # all of them
+    assert call("get_meals", trip="Lake", only_missing=True)["meals"][0]["name"] == "Pancakes"
+    with pytest.raises(ToolError, match="no ingredient"):
+        call("check_ingredients", trip="Lake", meal="Chili", ingredients=["Saffron"])
+    with pytest.raises(ToolError, match="No meal named"):
+        call("check_ingredients", trip="Lake", meal="Soup")
+    md = asyncio.run(mcp.read_resource(f"trip://{seeded['id']}"))
+    text = md[0].content if hasattr(md[0], "content") else md[0].text
+    assert "Day 2 (2026-12-19) breakfast: Pancakes — Bob" in text and "- [ ] Flour (2 cups)" in text

@@ -12,7 +12,7 @@ REST API because storage relies on one in-process lock and cache.
 import hmac
 import os
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from functools import wraps
 from typing import Any, Literal
 
@@ -30,6 +30,8 @@ from .models import (
     CloneIn,
     ContributionPatch,
     ForgottenIn,
+    IngredientIn,
+    IngredientPatch,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
@@ -39,6 +41,8 @@ from .models import (
     Trip,
     TripIn,
     TripItem,
+    TripMeal,
+    TripMealIn,
     TripPatch,
 )
 from .storage import Database, Repository, get_db
@@ -52,6 +56,9 @@ Alice brings 4 of 6 water jugs and Bob 2. Refer to anything by display name or i
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
 supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought.
+Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
+and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
+("missing") ingredients; add_meals and check_ingredients change them.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -162,24 +169,57 @@ def _item_view(db: Database, trip: Trip, item: TripItem) -> dict[str, Any]:
     }
 
 
+_SLOT_ORDER = {s: n for n, s in enumerate(MealSlot)}
+
+
+def _sorted_meals(trip: Trip) -> list[TripMeal]:
+    return sorted(trip.meals, key=lambda m: (m.day, _SLOT_ORDER[m.slot]))
+
+
+def _meal_where(trip: Trip, meal: TripMeal) -> dict[str, Any]:
+    """Day number (1-based), its date when the trip has a start date, and the slot."""
+    when = (trip.start_date + timedelta(days=meal.day)).isoformat() if trip.start_date else None
+    return {"day": meal.day + 1, **({"date": when} if when else {}), "slot": meal.slot.value}
+
+
+def _meal_view(db: Database, trip: Trip, meal: TripMeal, only_missing: bool = False) -> dict[str, Any]:
+    ingredients = [x for x in meal.ingredients if not (only_missing and x.checked)]
+    return {
+        "id": meal.id,
+        "name": meal.display_name,
+        **_meal_where(trip, meal),
+        "owner": _name(db.users, meal.owner_id) if meal.owner_id else None,
+        **({"notes": meal.notes} if meal.notes else {}),
+        "ingredients": [
+            {"id": x.id, "name": x.name, **({"amount": x.amount} if x.amount else {}), "checked": x.checked}
+            for x in ingredients
+        ],
+        "missing": sum(not x.checked for x in meal.ingredients),
+    }
+
+
+def _missing_ingredients(db: Database, trip: Trip) -> list[dict[str, Any]]:
+    """Every unchecked ingredient, with the meal it is for and who owns that meal."""
+    return [
+        {
+            "ingredient": x.name,
+            **({"amount": x.amount} if x.amount else {}),
+            "meal": m.display_name,
+            **_meal_where(trip, m),
+            "owner": _name(db.users, m.owner_id) if m.owner_id else None,
+        }
+        for m in _sorted_meals(trip)
+        for x in m.ingredients
+        if not x.checked
+    ]
+
+
 def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     categories = []
     for cid in trip.category_ids:
         items = [_item_view(db, trip, i) for i in trip.items if i.category_id == cid]
         categories.append({"category": _name(db.categories, cid), "items": items})
-    meals = [
-        {
-            "id": m.id,
-            "day": m.day + 1,
-            "slot": m.slot.value,
-            "name": m.display_name,
-            **({"owner": _name(db.users, m.owner_id)} if m.owner_id else {}),
-            "ingredients": [
-                {"name": x.name, **({"amount": x.amount} if x.amount else {}), "checked": x.checked} for x in m.ingredients
-            ],
-        }
-        for m in sorted(trip.meals, key=lambda m: (m.day, list(MealSlot).index(m.slot)))
-    ]
+    meals = [_meal_view(db, trip, m) for m in _sorted_meals(trip)]
     total = len(trip.items)
     members = len(trip.member_ids)
     return {
@@ -194,6 +234,11 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
             "packed": sum(i.fully_packed(members) for i in trip.items),
             "short": sum(i.covered() < i.target(members) for i in trip.items),
             "to_buy": sum(c.status == Status.NEEDED for i in trip.items for c in i.contributions),
+            **(
+                {"meals": len(trip.meals), "missing_ingredients": sum(not x.checked for m in trip.meals for x in m.ingredients)}
+                if trip.meals
+                else {}
+            ),
         },
         "categories": categories,
         **({"meals": meals} if meals else {}),
@@ -231,7 +276,8 @@ def trip_markdown(db: Database, trip: Trip) -> str:
         lines.append("## Meals")
         for m in view["meals"]:
             owner = f" — {m['owner']}" if m.get("owner") else ""
-            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}")
+            when = f" ({m['date']})" if m.get("date") else ""
+            lines.append(f"- Day {m['day']}{when} {m['slot']}: {m['name']}{owner}")
             for x in m["ingredients"]:
                 amount = f" ({x['amount']})" if x.get("amount") else ""
                 lines.append(f"  - [{'x' if x['checked'] else ' '}] {x['name']}{amount}")
@@ -251,6 +297,7 @@ def list_trips() -> list[dict[str, Any]]:
     for trip in db.trips.all():
         view = _trip_view(db, trip)
         view.pop("categories")
+        view.pop("meals", None)  # counted in totals; get_meals has the detail
         out.append(view)
     return out
 
@@ -265,12 +312,34 @@ def get_trip(trip: str) -> dict[str, Any]:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
+def get_meals(trip: str, only_missing: bool = False, owner: str | None = None) -> dict[str, Any]:
+    """A trip's meal plan, in day and slot order, and the ingredients still missing.
+
+    Each meal has its day (1-based, plus the date when the trip has a start date), slot
+    (breakfast/lunch/dinner), owner and ingredient checklist; checked means taken care of.
+    missing_ingredients is every unchecked ingredient as a flat shopping list.
+    only_missing: leave checked ingredients out of each meal (and fully checked meals out).
+    owner: only that person's meals (name or id).
+    """
+    db = get_db()
+    t = _trip(db, trip)
+    owner_id = _user_id(db, owner)
+    meals = [m for m in _sorted_meals(t) if owner is None or m.owner_id == owner_id]
+    views = [_meal_view(db, t, m, only_missing) for m in meals]
+    if only_missing:
+        views = [v for v in views if v["missing"]]
+    missing = [x for x in _missing_ingredients(db, t) if owner is None or x["owner"] == (_name(db.users, owner_id) if owner_id else None)]
+    return {"trip": t.display_name, "meals": views, "missing_ingredients": missing}
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
 def search_library(
-    kind: Literal["users", "categories", "supplies", "standard_sets"], query: str = ""
+    kind: Literal["users", "categories", "supplies", "standard_sets", "meals"], query: str = ""
 ) -> list[dict[str, Any]]:
     """Search the reusable library. Empty query lists everything of that kind.
 
-    Reuse existing supplies and standard sets before inventing new ones.
+    Reuse existing supplies, standard sets and meals before inventing new ones.
     """
     db = get_db()
     key = query.strip().casefold()
@@ -294,6 +363,17 @@ def search_library(
             }
             for s in db.supplies.all()
             if not s.archived and hit(s.display_name)
+        ]
+    if kind == "meals":
+        return [
+            {
+                "id": m.id,
+                "name": m.display_name,
+                **({"notes": m.description} if m.description else {}),
+                "ingredients": [{"name": x.name, **({"amount": x.amount} if x.amount else {})} for x in m.ingredients],
+            }
+            for m in db.meals.all()
+            if hit(m.display_name)
         ]
     return [
         {
@@ -319,6 +399,8 @@ def trip_gaps(trip: str) -> dict[str, Any]:
     to_buy: claims whose owner still has to get the item. unpacked: claims not packed yet.
     bringing_by_person: each member's packing list.
     forgotten_before: supplies someone forgot on another trip that aren't on this one yet.
+    missing_ingredients: meal ingredients not checked off yet (see get_meals for the plan).
+    meals_without_owner: meals nobody owns yet.
     """
     db = get_db()
     t = _trip(db, trip)
@@ -350,6 +432,14 @@ def trip_gaps(trip: str) -> dict[str, Any]:
         "empty_categories": [_name(db.categories, c) for c in t.category_ids if not any(i.category_id == c for i in t.items)],
         "bringing_by_person": by_person,
         "forgotten_before": [s.display_name for s in svc.reminders(db, t.id)],
+        "missing_ingredients": [
+            f"{x['ingredient']}{f' ({x['amount']})' if x.get('amount') else ''} — {x['meal']}, day {x['day']} {x['slot']}"
+            f"{f' ({x['owner']})' if x['owner'] else ''}"
+            for x in _missing_ingredients(db, t)
+        ],
+        "meals_without_owner": [
+            f"{m.display_name} (day {m.day + 1} {m.slot.value})" for m in _sorted_meals(t) if not m.owner_id
+        ],
     }
 
 
@@ -694,6 +784,84 @@ def rename_library_entry(kind: Literal["user", "category", "supply", "standard_s
         return {"id": updated.id, "name": updated.display_name}
 
 
+# --- Meal tools ------------------------------------------------------------------
+
+
+class MealSpec(BaseModel):
+    name: str = Field(description="Meal name; reuses the library meal (and its ingredients) or creates one")
+    day: int = Field(1, ge=1, description="Day of the trip, 1 = first day")
+    slot: Literal["breakfast", "lunch", "dinner"] = "dinner"
+    owner: str | None = Field(None, description="Who owns the meal (name or id); joins the trip")
+    ingredients: list[str] = Field(
+        default_factory=list, description='Extra ingredients, "name" or "name, amount" (e.g. "Eggs, 6")'
+    )
+
+
+def _meal(trip: Trip, ref: str) -> TripMeal:
+    """Resolve a trip meal by id, or by a name that appears once on the trip."""
+    if found := next((m for m in trip.meals if m.id == ref), None):
+        return found
+    key = ref.strip().casefold()
+    matches = [m for m in trip.meals if m.display_name.casefold() == key]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ToolError(f"No meal named '{ref}' on trip '{trip.display_name}'.")
+    raise ToolError(
+        f"'{ref}' appears {len(matches)} times on this trip; use a meal id: "
+        + ", ".join(f"{m.id} (day {m.day + 1} {m.slot.value})" for m in matches)
+    )
+
+
+def _split_ingredient(text: str) -> IngredientIn:
+    name, _, amount = text.partition(",")
+    return IngredientIn(name=name, amount=amount.strip())
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def add_meals(trip: str, meals: list[MealSpec]) -> dict[str, Any]:
+    """Put meals in a trip's day slots. A library meal brings its ingredients; a new name is
+    saved to the library. Extra ingredients are added to the trip meal and its library meal."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        for spec in meals:
+            library = svc._find_by_name(db.meals, spec.name)
+            body = TripMealIn(
+                day=spec.day - 1,
+                slot=MealSlot(spec.slot),
+                meal_id=library.id if library else None,
+                new_name=None if library else spec.name,
+                owner_id=_user_id(db, spec.owner),
+            )
+            t = svc.add_trip_meal(db, t.id, body)
+            meal = t.meals[-1]
+            for text in spec.ingredients:
+                t = svc.add_ingredient(db, t.id, meal.id, _split_ingredient(text))
+        return get_meals(t.id)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def check_ingredients(trip: str, meal: str, ingredients: list[str] | None = None, checked: bool = True) -> dict[str, Any]:
+    """Check off (or uncheck) a meal's ingredients by name or id; omit ingredients for all of them."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        m = _meal(t, meal)
+        if ingredients is None:
+            t = svc.set_meal_checked(db, t.id, m.id, checked)
+        else:
+            for ref in ingredients:
+                key = ref.strip().casefold()
+                x = next((x for x in m.ingredients if x.id == ref or x.name.casefold() == key), None)
+                if x is None:
+                    raise ToolError(f"'{m.display_name}' has no ingredient '{ref}'.")
+                t = svc.update_ingredient(db, t.id, m.id, x.id, IngredientPatch(checked=checked))
+        return _meal_view(db, t, _meal(t, m.id))
+
+
 # --- Resource and prompt -------------------------------------------------------
 
 
@@ -713,7 +881,8 @@ def plan_trip(trip: str, notes: str = "") -> str:
 3. Propose additions grouped by category with counts, and ask before making large changes.
 4. Apply agreed changes with add_items / update_items in bulk (one call per batch, not per item).
 5. Use per_person for things everyone brings their own of, and split shared items between people with update_items.
-6. Finish with trip_gaps and summarise what is still short, to buy or unassigned."""
+6. Finish with trip_gaps and summarise what is still short, to buy or unassigned,
+   including meal ingredients not checked off yet (get_meals with only_missing for detail)."""
 
 
 # --- HTTP mounting -------------------------------------------------------------
