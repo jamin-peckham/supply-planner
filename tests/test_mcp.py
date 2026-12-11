@@ -257,3 +257,23 @@ def test_viewer_hides_other_peoples_personal_items(seeded):
     assert names(alice) == ["Tent"] and alice["totals"]["items"] == 1
     assert [s["name"] for s in call("trip_gaps", trip="Lake", viewer="Alice Smith")["short"]] == ["Tent"]
     assert "Book (needed)" in call("trip_gaps", trip="Lake")["bringing_by_person"]["Bob"]
+
+
+def test_undo_removal_tools(seeded):
+    call("add_items", trip="Lake", items=[{"name": "Rope", "category": "Gear"}, {"name": "Tarp", "category": "Gear"}, {"name": "Stove", "category": "Cooking"}])
+    trip = call("remove_items", trip="Lake", items=["Rope", "Tarp"])
+    assert trip["totals"]["items"] == 1 and trip["removal_id"]
+    trip = call("remove_category_from_trip", trip="Lake", category="Cooking")
+    assert trip["categories"] == [{"category": "Gear", "items": []}]
+    removed = call("recently_removed", trip="Lake")
+    assert removed[0]["categories"] == ["Cooking"] and removed[0]["items"] == [{"name": "Stove", "category": "Cooking"}]
+    assert [i["name"] for i in removed[1]["items"]] == ["Rope", "Tarp"]
+    # default: the latest removal
+    trip = call("undo_removal", trip="Lake")
+    assert [c["category"] for c in trip["categories"]] == ["Gear", "Cooking"]
+    trip = call("undo_removal", trip="Lake", removal=removed[1]["id"])
+    assert [c["category"] for c in trip["categories"]] == ["Gear", "Cooking"]
+    assert [i["name"] for i in trip["categories"][0]["items"]] == ["Rope", "Tarp"]
+    assert call("recently_removed", trip="Lake") == []
+    with pytest.raises(ToolError, match="Nothing to undo"):
+        call("undo_removal", trip="Lake")

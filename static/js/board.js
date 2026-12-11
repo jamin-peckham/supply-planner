@@ -4,7 +4,7 @@
 // packed, + to claim it yourself.
 // Selected items get bulk actions (pack, owned, assign…) from the bar at the bottom;
 // everything else lives in the right-click menu or the edit modal.
-import { addToTrip, personalAdd, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet, tripCall } from './actions.js';
+import { addToTrip, announceAdds, personalAdd, cloneFrom, createEntity, editEntity, removeEntity, removeItems, removeWithUndo, saveAsSet, tripCall } from './actions.js';
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
@@ -431,7 +431,7 @@ async function bulkPersonal() {
 async function bulkRemove() {
   const ids = [...selected];
   if (!(await confirmDialog(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from this trip?`))) return;
-  await bulkApply(ids, (path) => api.del(path));
+  await removeItems(ids);
   clearSelection();
 }
 
@@ -555,7 +555,8 @@ async function removeCategory(categoryId) {
   const count = store.trip.items.filter((i) => i.category_id === categoryId).length;
   const name = store.name('categories', categoryId);
   if (count && !(await confirmDialog(`Remove “${name}” and its ${count} item${count === 1 ? '' : 's'} from this trip?`))) return;
-  await tripCall('del', `/categories/${categoryId}`);
+  const message = `Removed the ${name} card${count ? ` and ${count} item${count === 1 ? '' : 's'}` : ''}.`;
+  await removeWithUndo('del', `/categories/${categoryId}`, undefined, message, (r) => r.category_ids.includes(categoryId));
 }
 
 async function removeMember(userId) {
@@ -563,6 +564,7 @@ async function removeMember(userId) {
   const name = store.name('users', userId);
   if (owned && !(await confirmDialog(`Remove ${name} from this trip? Their claims on ${owned} item${owned === 1 ? '' : 's'} are dropped.`))) return;
   await tripCall('del', `/members/${userId}`);
+  toast(`Removed ${name} from the trip.`, 'secondary');
 }
 
 /** Supplies on this card whose library default category is some other category. */
@@ -601,9 +603,11 @@ async function quickAdd(form) {
   const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
   input.value = '';
   const body = match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId };
+  const before = store.trip;
   await tripCall('post', '/items', { ...body, ...personalAdd() });
   // A new name also created a library supply; refresh so the sidebar shows it.
   if (!match) await store.loadAll();
+  announceAdds(before, store.trip);
   board().querySelector(`.cat-card[data-category-id="${categoryId}"] .quick-add input`)?.focus();
 }
 
@@ -619,8 +623,10 @@ async function addCategoryPrompt() {
     ],
     onSubmit: async (v) => {
       const body = v.category_id ? { category_id: v.category_id } : { new_name: v.new_name };
+      const before = store.trip;
       await tripCall('post', '/categories', body);
       if (!v.category_id) await store.loadAll();
+      announceAdds(before, store.trip);
       return true;
     },
   });
@@ -744,7 +750,7 @@ function itemMenu(e, item) {
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
     forgotItemAction(item),
     'divider',
-    { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => tripCall('del', `/items/${item.id}`) },
+    { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => removeItems([item.id]) },
   ]);
 }
 
@@ -843,7 +849,7 @@ export function initBoard() {
         return openEditor(item);
       }
       case 'remove-item':
-        return tripCall('del', `/items/${itemEl.dataset.dragId}`);
+        return removeItems([itemEl.dataset.dragId]);
       case 'bulk-pack':
         return bulkClaims({ packed: true });
       case 'bulk-unpack':

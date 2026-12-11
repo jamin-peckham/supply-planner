@@ -1,7 +1,7 @@
 // Meal planner: the trip's days, each with breakfast, lunch and dinner slots holding
 // meals. Each meal has an owner and a simple ingredient checklist (checked or not),
 // separate from the trip's supply items.
-import { addToTrip, editEntity, tripCall } from './actions.js';
+import { addToTrip, editEntity, removeWithUndo, tripCall } from './actions.js';
 import { api } from './api.js';
 import { mineFilterOn } from './board.js';
 import { showContextMenu } from './contextMenu.js';
@@ -241,7 +241,8 @@ async function saveToLibrary(meal) {
 async function removeMeal(meal) {
   const n = meal.ingredients.length;
   if (n && !(await confirmDialog(`Remove “${meal.display_name}” and its ${n} ingredient${n === 1 ? '' : 's'} from this trip? The library meal stays.`))) return;
-  await tripCall('del', `/meals/${meal.id}`);
+  const message = `Removed “${meal.display_name}” from the meal plan.`;
+  await removeWithUndo('del', `/meals/${meal.id}`, undefined, message, (r) => r.meals.some((m) => m.id === meal.id));
 }
 
 export function mealMenu(anchor, mealId) {

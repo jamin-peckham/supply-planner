@@ -13,6 +13,7 @@ from ..models import (
     IngredientPatch,
     ItemIn,
     ItemMoveIn,
+    ItemRemoveIn,
     ItemPatch,
     Meal,
     PackedIn,
@@ -107,6 +108,18 @@ def add_item(trip_id: str, body: ItemIn) -> Trip:
 @router.post("/{trip_id}/items/move")
 def move_items(trip_id: str, body: ItemMoveIn) -> Trip:
     return svc.move_items(get_db(), trip_id, body)
+
+
+@router.post("/{trip_id}/items/remove")
+def remove_items(trip_id: str, body: ItemRemoveIn) -> Trip:
+    """Remove several items at once; they can be put back together with one undo."""
+    return svc.delete_items(get_db(), trip_id, body.item_ids)
+
+
+@router.post("/{trip_id}/removed/{removal_id}/restore")
+def restore_removal(trip_id: str, removal_id: str) -> Trip:
+    """Undo a removal of items, a category card or a meal (see trip.removed)."""
+    return svc.restore_removal(get_db(), trip_id, removal_id)
 
 
 @router.patch("/{trip_id}/items/{item_id}")
