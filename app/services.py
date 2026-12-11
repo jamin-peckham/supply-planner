@@ -551,6 +551,24 @@ def remove_contribution(db: Database, trip_id: str, item_id: str, user_id: str) 
     return _mutate_trip(db, trip_id, apply)
 
 
+def _add_more(trip: Trip, item: TripItem, added: int, owner_id: str | None, claim: ContributionPatch) -> None:
+    """Adding a supply that is already on the card means "we need `added` more of it".
+
+    The item's count goes up, and an owner's claim grows by the same amount (or starts
+    at it). Per-person items need one per member whatever their count, so for those only
+    the owner's claim is recorded.
+    """
+    if not item.per_person:
+        item.count += added
+    if owner_id:
+        c = item.contribution(owner_id)
+        more = added if not item.per_person else None
+        if c is not None and more:
+            more += c.count
+        _upsert_contribution(trip, item, owner_id, claim.model_copy(update={"count": more}))
+        item.count = max(item.count, item.covered())
+
+
 def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
     """Add a supply to the trip. Unknown names become new library supplies.
 
@@ -584,9 +602,7 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
             _ensure_category(trip, category_id)
             existing = next((i for i in trip.items if i.supply_id == supply.id and i.category_id == category_id), None)
             if existing:
-                if body.owner_id:
-                    _upsert_contribution(trip, existing, body.owner_id, claim)
-                    existing.count = max(existing.count, existing.covered())  # "another one", not a duplicate row
+                _add_more(trip, existing, body.count or supply.default_count, body.owner_id, claim)
                 return
             item = TripItem(
                 supply_id=supply.id,
