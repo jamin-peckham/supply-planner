@@ -1154,3 +1154,11 @@ body {
     --bs-btn-padding-y: 0.3rem;
   }
 }
+
+/* Personal items: a small lock in front of the name (only their owner sees them). */
+.item-personal {
+  font-size: 0.7rem;
+  margin-right: 0.3rem;
+  color: var(--bs-secondary-color);
+  vertical-align: 0.05em;
+}

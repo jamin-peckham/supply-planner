@@ -4,14 +4,14 @@
 // packed, + to claim it yourself.
 // Selected items get bulk actions (pack, owned, assign…) from the bar at the bottom;
 // everything else lives in the right-click menu or the edit modal.
-import { addToTrip, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet, tripCall } from './actions.js';
+import { addToTrip, personalAdd, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet, tripCall } from './actions.js';
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
 import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
-import { contributionOf, covered, isPacked, isShort, openSlots, store, target } from './store.js';
+import { contributionOf, covered, isPacked, isShort, openSlots, store, target, visibleItems } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
 import { esc, initials, storage, toast } from './ui.js';
 
@@ -104,9 +104,10 @@ function emptyState() {
 }
 
 function headerHtml(trip) {
-  const total = trip.items.length;
-  const packed = trip.items.filter((i) => isPacked(trip, i)).length;
-  const needed = trip.items.filter((i) => isNeeded(trip, i)).length;
+  const items = visibleItems(trip);
+  const total = items.length;
+  const packed = items.filter((i) => isPacked(trip, i)).length;
+  const needed = items.filter((i) => isNeeded(trip, i)).length;
   const pct = total ? Math.round((packed / total) * 100) : 0;
   const me = store.currentUserId;
   const dates = [trip.start_date, trip.end_date].filter(Boolean).join(' → ');
@@ -152,7 +153,7 @@ function viewTabsHtml(trip) {
     `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
       <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
   return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
-    ${tab('supplies', 'bi-backpack2', 'Supplies', trip.items.length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
+    ${tab('supplies', 'bi-backpack2', 'Supplies', visibleItems(trip).length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
   </nav>`;
 }
 
@@ -235,7 +236,9 @@ function itemHtml(trip, item) {
   return `<li class="item${isPacked(trip, item) ? ' is-packed' : ''}" draggable="true" data-drag-type="item" data-drag-id="${item.id}" data-drag-name="${esc(name)}">
     ${GRIP}
     <input class="form-check-input mt-0" type="checkbox" data-act="select-item" aria-label="Select ${esc(name)}">
-    <span class="item-name" title="${esc(item.notes || name)}">${esc(name)}</span>
+    <span class="item-name" title="${esc(item.notes || name)}">${
+      item.personal_to ? '<i class="bi bi-lock-fill item-personal" title="Just for you: nobody else sees this" aria-label="Just for you"></i>' : ''
+    }${esc(name)}</span>
     ${itemFlagHtml(trip, item)}
     ${fraction}
     ${chipsHtml(trip, item)}
@@ -244,7 +247,7 @@ function itemHtml(trip, item) {
 }
 
 function cardHtml(trip, categoryId) {
-  const all = trip.items.filter((i) => i.category_id === categoryId);
+  const all = visibleItems(trip).filter((i) => i.category_id === categoryId);
   const shown = all.filter((i) => matchesFilter(trip, i));
   const packed = all.filter((i) => isPacked(trip, i)).length;
   const allPacked = all.length > 0 && packed === all.length;
@@ -263,7 +266,7 @@ function cardHtml(trip, categoryId) {
     </div>
     <ul class="items">${body}</ul>
     <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
-      <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="Add supply…" aria-label="Add supply to ${esc(name)}">
+      <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="${mineFilterOn() ? 'Add for me…' : 'Add supply…'}" aria-label="Add supply to ${esc(name)}${mineFilterOn() ? ', just for you' : ''}">
       <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
     </form>
   </article>`;
@@ -343,6 +346,7 @@ function bulkBarHtml(items) {
       ${btn('bulk-owned', 'bi-bag-check', 'Owned', none((c) => c.status !== 'owned'))}
       ${btn('bulk-needed', 'bi-bag', 'Needed', none((c) => c.status !== 'needed'))}
       ${btn('bulk-assign', 'bi-person', 'Assign to…')}
+      ${items.length && items.every((i) => i.personal_to) ? btn('bulk-share', 'bi-unlock', 'Share') : btn('bulk-personal', 'bi-lock', 'Just me', !me())}
       ${btn('bulk-remove', 'bi-trash', 'Remove', false, 'btn-outline-danger')}
     </div>
     <button type="button" class="btn btn-icon ms-auto" data-act="bulk-clear" title="Clear selection (Esc)" aria-label="Clear selection"><i class="bi bi-x-lg"></i></button>`;
@@ -413,6 +417,15 @@ function bulkClaims(body) {
   if (!mineOnly()) return bulkPatch(body);
   const ids = selectedItems().filter(mine).map((i) => i.id);
   return bulkApply(ids, (path) => api.put(`${path}/contributions/${me()}`, body));
+}
+
+/** Make the selected items mine alone. Items other people are bringing stay shared. */
+async function bulkPersonal() {
+  const items = selectedItems();
+  const ok = items.filter((i) => !i.personal_to && i.contributions.every((c) => c.owner_id === me()));
+  const skipped = items.length - ok.length - items.filter((i) => i.personal_to).length;
+  await bulkApply(ok.map((i) => i.id), (path) => api.patch(path, { personal_to: me() }));
+  if (skipped) toast(`${skipped} item${skipped === 1 ? ' stays' : 's stay'} shared because others are bringing ${skipped === 1 ? 'it' : 'them'}.`, 'warning');
 }
 
 async function bulkRemove() {
@@ -554,7 +567,7 @@ async function removeMember(userId) {
 
 /** Supplies on this card whose library default category is some other category. */
 function staleDefaults(categoryId) {
-  const ids = new Set(store.trip.items.filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
+  const ids = new Set(visibleItems(store.trip).filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
   return [...ids].map((id) => store.maps.supplies.get(id)).filter((s) => s && s.default_category_id !== categoryId);
 }
 
@@ -572,12 +585,12 @@ async function setDefaultsFromCard(categoryId) {
 
 /** Claims on a card, and whether every one of them is packed. */
 function cardClaims(categoryId) {
-  const claims = store.trip.items.filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
+  const claims = visibleItems(store.trip).filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
   return { claims, allPacked: claims.length > 0 && claims.every((c) => c.packed) };
 }
 
 function setCategoryPacked(categoryId) {
-  return tripCall('put', `/categories/${categoryId}/packed`, { packed: !cardClaims(categoryId).allPacked });
+  return tripCall('put', `/categories/${categoryId}/packed`, { packed: !cardClaims(categoryId).allPacked, viewer_id: me() });
 }
 
 async function quickAdd(form) {
@@ -587,7 +600,8 @@ async function quickAdd(form) {
   const categoryId = form.closest('.cat-card').dataset.categoryId;
   const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
   input.value = '';
-  await tripCall('post', '/items', match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId });
+  const body = match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId };
+  await tripCall('post', '/items', { ...body, ...personalAdd() });
   // A new name also created a library supply; refresh so the sidebar shows it.
   if (!match) await store.loadAll();
   board().querySelector(`.cat-card[data-category-id="${categoryId}"] .quick-add input`)?.focus();
@@ -683,26 +697,50 @@ function chipMenu(e, item, userId) {
   ]);
 }
 
+/** Make an item mine alone, or put it back on the group's list. Not while others bring it. */
+function personalAction(item) {
+  if (item.personal_to) {
+    return { label: 'Share with the group', icon: 'bi-unlock', action: () => tripCall('patch', `/items/${item.id}`, { personal_to: null }) };
+  }
+  const others = item.contributions.some((c) => c.owner_id !== me());
+  return {
+    label: !me() ? 'Just for me (pick yourself first)' : others ? 'Just for me (others bring it)' : 'Just for me',
+    icon: 'bi-lock',
+    disabled: !me() || others,
+    action: () => tripCall('patch', `/items/${item.id}`, { personal_to: me() }),
+  };
+}
+
 function itemMenu(e, item) {
   const mineNow = mine(item);
   const claims = item.contributions;
   const allPacked = claims.length > 0 && claims.every((c) => c.packed);
+  const personal = !!item.personal_to;
   showContextMenu(e, [
     { label: 'Edit…', icon: 'bi-pencil', action: () => openEditor(item) },
-    mineNow
-      ? { label: 'Unclaim mine', icon: 'bi-person-dash', action: () => tripCall('del', claimPath(item, me())) }
-      : { label: me() ? 'I’ll bring this…' : 'I’ll bring this (pick yourself first)', icon: 'bi-person-check', disabled: !me(), action: () => claim(e, item) },
+    ...(personal
+      ? []
+      : [
+          mineNow
+            ? { label: 'Unclaim mine', icon: 'bi-person-dash', action: () => tripCall('del', claimPath(item, me())) }
+            : { label: me() ? 'I’ll bring this…' : 'I’ll bring this (pick yourself first)', icon: 'bi-person-check', disabled: !me(), action: () => claim(e, item) },
+        ]),
     {
-      label: allPacked ? 'Unpack everyone’s' : 'Pack everyone’s',
+      label: personal ? (allPacked ? 'Unpack' : 'Pack') : allPacked ? 'Unpack everyone’s' : 'Pack everyone’s',
       icon: allPacked ? 'bi-square' : 'bi-check2-square',
       disabled: !claims.length,
       action: () => tripCall('patch', `/items/${item.id}`, { packed: !allPacked }),
     },
-    {
-      label: item.per_person ? 'Use a fixed count' : 'One per person',
-      icon: item.per_person ? 'bi-123' : 'bi-people',
-      action: () => tripCall('patch', `/items/${item.id}`, { per_person: !item.per_person }),
-    },
+    personalAction(item),
+    ...(personal
+      ? []
+      : [
+          {
+            label: item.per_person ? 'Use a fixed count' : 'One per person',
+            icon: item.per_person ? 'bi-123' : 'bi-people',
+            action: () => tripCall('patch', `/items/${item.id}`, { per_person: !item.per_person }),
+          },
+        ]),
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
     forgotItemAction(item),
     'divider',
@@ -814,6 +852,10 @@ export function initBoard() {
         return bulkClaims({ status: 'owned' });
       case 'bulk-needed':
         return bulkClaims({ status: 'needed' });
+      case 'bulk-personal':
+        return bulkPersonal();
+      case 'bulk-share':
+        return bulkPatch({ personal_to: null });
       case 'bulk-assign':
         return assignMenu(el);
       case 'bulk-remove':

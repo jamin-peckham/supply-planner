@@ -93,7 +93,7 @@ def delete_user(db: Database, user_id: str) -> None:
         for trip in db.trips.all():
             if (
                 user_id in trip.member_ids
-                or any(i.contribution(user_id) for i in trip.items)
+                or any(i.contribution(user_id) or i.personal_to == user_id for i in trip.items)
                 or any(f.by == user_id for f in trip.forgotten)
                 or any(m.owner_id == user_id for m in trip.meals)
             ):
@@ -103,6 +103,7 @@ def delete_user(db: Database, user_id: str) -> None:
 
 def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     trip.member_ids = [m for m in trip.member_ids if m != user_id]
+    trip.items = [i for i in trip.items if i.personal_to != user_id]  # their own items leave with them
     for item in trip.items:
         item.contributions = [c for c in item.contributions if c.owner_id != user_id]
     for f in trip.forgotten:
@@ -273,7 +274,7 @@ def standard_set_from_trip(db: Database, trip_id: str, display_name: str | None)
         seen: dict[tuple[str, str], SetSupply] = {}
         for item in trip.items:
             key = (item.supply_id, item.category_id)
-            if key not in seen:
+            if key not in seen and not item.personal_to:  # someone's own items aren't part of a set
                 seen[key] = SetSupply(supply_id=item.supply_id, category_id=item.category_id, count=item.count)
         sset = StandardSet(
             display_name=display_name or f"{trip.display_name} set",
@@ -398,21 +399,29 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
     with db.lock:
         source = _require(db.trips, trip_id, "Trip")
         keep_owners = body.keep_owners and body.keep_members
+
+        def copied_claims(item: TripItem) -> list[Contribution]:
+            if keep_owners:
+                return [
+                    c.model_copy(update={"packed": False, "status": Status.NEEDED if body.reset_status_to_needed else c.status})
+                    for c in item.contributions
+                ]
+            # A personal item always comes with its owner's claim.
+            return [Contribution(owner_id=item.personal_to, count=item.count)] if item.personal_to else []
+
         items = [
             TripItem(
                 supply_id=i.supply_id,
                 category_id=i.category_id,
                 count=i.count,
                 per_person=i.per_person,
-                contributions=[
-                    c.model_copy(update={"packed": False, "status": Status.NEEDED if body.reset_status_to_needed else c.status})
-                    for c in i.contributions
-                ]
-                if keep_owners
-                else [],
+                contributions=copied_claims(i),
                 notes=i.notes,
+                personal_to=i.personal_to,
             )
             for i in source.items
+            # Personal items only make sense with their owner along.
+            if body.keep_members or not i.personal_to
         ]
         # What was forgotten last time goes on the list this time.
         have = {i.supply_id for i in items}
@@ -496,12 +505,15 @@ def move_trip_category(db: Database, trip_id: str, category_id: str, before_id: 
     return _mutate_trip(db, trip_id, apply)
 
 
-def set_category_packed(db: Database, trip_id: str, category_id: str, packed: bool) -> Trip:
-    """Pack or unpack every contribution on a card. Unclaimed items stay as they are."""
+def set_category_packed(db: Database, trip_id: str, category_id: str, packed: bool, viewer_id: str | None = None) -> Trip:
+    """Pack or unpack every contribution on a card. Unclaimed items stay as they are.
+
+    Personal items are only touched for their owner, when `viewer_id` is them.
+    """
 
     def apply(trip: Trip) -> None:
         for item in trip.items:
-            if item.category_id == category_id:
+            if item.category_id == category_id and item.personal_to in (None, viewer_id):
                 for c in item.contributions:
                     _set_contribution(c, packed=packed)
 
@@ -532,7 +544,38 @@ def _default_share(trip: Trip, item: TripItem) -> int:
     return max(1, item.target(len(trip.member_ids)) - item.covered())
 
 
+def _check_personal(item: TripItem) -> None:
+    """A personal item has exactly one claim, its owner's, and a fixed count."""
+    if not item.personal_to:
+        return
+    if item.per_person:
+        raise Invalid("A personal item can't be one per person")
+    if [c.owner_id for c in item.contributions] != [item.personal_to]:
+        raise Invalid("Only its owner can bring a personal item")
+
+
+def _set_personal(trip: Trip, item: TripItem, owner_id: str | None) -> None:
+    """Make the item someone's own (they bring all of it), or share it with the group again."""
+    if owner_id is None:
+        item.personal_to = None
+        return
+    if any(c.owner_id != owner_id for c in item.contributions):
+        raise Invalid("Others are bringing this item, so it can't be made personal")
+    if item.per_person:
+        item.per_person = False
+        item.count = 1
+    item.personal_to = owner_id
+    c = item.contribution(owner_id)
+    if c is None:
+        item.contributions.append(Contribution(owner_id=owner_id, count=item.count))
+        _ensure_member(trip, owner_id)
+    else:
+        item.count = max(item.count, c.count)
+
+
 def _upsert_contribution(trip: Trip, item: TripItem, owner_id: str, patch: ContributionPatch) -> None:
+    if item.personal_to and item.personal_to != owner_id:
+        raise Invalid("Only its owner can bring a personal item")
     c = item.contribution(owner_id)
     if c is None:
         c = Contribution(owner_id=owner_id, count=patch.count or _default_share(trip, item))
@@ -561,7 +604,10 @@ def set_contribution(db: Database, trip_id: str, item_id: str, user_id: str, pat
         _require(db.users, user_id, "User")
 
         def apply(trip: Trip) -> None:
-            _upsert_contribution(trip, _find_item(trip, item_id), user_id, patch)
+            item = _find_item(trip, item_id)
+            _upsert_contribution(trip, item, user_id, patch)
+            if item.personal_to:
+                item.count = item.contributions[0].count
 
         return _mutate_trip(db, trip_id, apply)
 
@@ -571,6 +617,8 @@ def remove_contribution(db: Database, trip_id: str, item_id: str, user_id: str) 
         item = _find_item(trip, item_id)
         if not item.contribution(user_id):
             raise NotFound(f"{user_id} is not bringing this item")
+        if item.personal_to == user_id:
+            raise Invalid("A personal item's owner always brings it; remove the item instead")
         item.contributions = [c for c in item.contributions if c.owner_id != user_id]
 
     return _mutate_trip(db, trip_id, apply)
@@ -617,6 +665,9 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
             raise Invalid("supply_id or new_name is required")
         if body.owner_id:
             _require(db.users, body.owner_id, "User")
+        personal_to = body.owner_id if body.personal else None
+        if body.personal and not personal_to:
+            raise Invalid("A personal item needs an owner_id")
 
         category_id = body.category_id or (before and before.category_id) or supply.default_category_id
         if category_id not in db.categories:
@@ -625,15 +676,21 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
 
         def apply(trip: Trip) -> None:
             _ensure_category(trip, category_id)
-            existing = next((i for i in trip.items if i.supply_id == supply.id and i.category_id == category_id), None)
+            # Someone's own item and the group's item of the same supply are separate rows.
+            existing = next(
+                (i for i in trip.items if i.supply_id == supply.id and i.category_id == category_id and i.personal_to == personal_to),
+                None,
+            )
             if existing:
                 _add_more(trip, existing, body.count or supply.default_count, body.owner_id, claim)
+                _check_personal(existing)
                 return
             item = TripItem(
                 supply_id=supply.id,
                 category_id=category_id,
                 count=body.count or supply.default_count,
-                per_person=supply.per_person if body.per_person is None else body.per_person,
+                per_person=False if personal_to else supply.per_person if body.per_person is None else body.per_person,
+                personal_to=personal_to,
             )
             trip.items.append(item)
             if body.owner_id:
@@ -650,6 +707,10 @@ def update_item(db: Database, trip_id: str, item_id: str, patch: ItemPatch) -> T
         if "category_id" in changes:
             _require(db.categories, changes["category_id"], "Category")
         status, packed = changes.pop("status", None), changes.pop("packed", None)
+        set_personal = "personal_to" in patch.model_fields_set  # null shares it again
+        changes.pop("personal_to", None)
+        if patch.personal_to:
+            _require(db.users, patch.personal_to, "User")
         if patch.contributions is not None:
             changes["contributions"] = _clean_contributions(db, patch.contributions)
 
@@ -658,6 +719,16 @@ def update_item(db: Database, trip_id: str, item_id: str, patch: ItemPatch) -> T
             old_category = item.category_id
             for key, value in changes.items():
                 setattr(item, key, value)
+            if set_personal:
+                _set_personal(trip, item, patch.personal_to)
+            _check_personal(item)
+            if item.personal_to:
+                # The owner brings all of it: a new count is their claim, and vice versa.
+                c = item.contributions[0]
+                if "count" in changes:
+                    c.count = item.count
+                else:
+                    item.count = c.count
             for c in item.contributions:
                 _ensure_member(trip, c.owner_id)
                 _set_contribution(c, status=status, packed=packed)
@@ -692,7 +763,7 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
             for cid in sset.category_ids:
                 if cid in db.categories:
                     _ensure_category(trip, cid)
-            existing = {(i.supply_id, i.category_id) for i in trip.items}
+            existing = {(i.supply_id, i.category_id) for i in trip.items if not i.personal_to}
             for s in sset.supplies:
                 if s.supply_id not in db.supplies or (s.supply_id, s.category_id) in existing:
                     continue
