@@ -181,6 +181,18 @@ body {
   color: var(--bs-primary-text-emphasis);
 }
 
+.lib-entry.in-trip .lib-entry-text,
+.lib-entry.in-trip > .btn-icon {
+  opacity: 0.45;
+}
+
+.lib-entry.in-trip:hover .lib-entry-text,
+.lib-entry.in-trip:focus-visible .lib-entry-text,
+.lib-entry.in-trip:hover > .btn-icon,
+.lib-entry.in-trip:focus-visible > .btn-icon {
+  opacity: 0.8;
+}
+
 .lib-entry-text {
   flex: 1;
   min-width: 0;

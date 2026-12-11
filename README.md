@@ -27,6 +27,7 @@ A collaborative trip supply planner. Build a **library** of reusable building bl
   - **Category:** adds a card.
   - **Supply:** adds it to its default category, creating that card if needed.
   - **Standard set:** applies it to the trip.
+- **Already in the trip:** users, categories and supplies the open trip already uses are greyed out in the sidebar, so it's easy to see what's left to add. They still work: a supply can go on more than one card.
 - **Drag and drop:** drag entries onto the board, or drop a supply at a specific spot in a card. Drag items to reorder them or to move them into another card; a line shows where they'll land. Drag a card by its header to reorder the cards.
 - **Reorder mode (touch screens):** phones and tablets can't drag that way, so the trip header's menu has **Reorder**. It shows a grip on every item and card header; drag a grip to move it. **Done** (bottom left) or **Esc** turns the grips off again.
 - **Right-click** any entry, card or item for more actions: edit, claim, owned/needed, remove, and template actions. A card's **Update library defaults** makes that category the default for the supplies on it, so the library learns from how trips are organized.
