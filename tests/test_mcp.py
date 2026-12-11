@@ -220,3 +220,40 @@ def test_meals_and_missing_ingredients(seeded, client):
     md = asyncio.run(mcp.read_resource(f"trip://{seeded['id']}"))
     text = md[0].content if hasattr(md[0], "content") else md[0].text
     assert "Day 2 (2026-12-19) breakfast: Pancakes — Bob" in text and "- [ ] Flour (2 cups)" in text
+
+
+def test_forgotten_tools(seeded):
+    call("create_trip", name="Beach")
+    call("log_forgotten", trip="Lake", items=["Sunscreen", "Bug spray"], who="Bob")
+    log = call("get_forgotten", trip="Lake")
+    assert [(x["name"], x["by"]) for x in log["logged"]] == [("Sunscreen", "Bob"), ("Bug spray", "Bob")]
+    beach = call("get_forgotten", trip="Beach")
+    assert beach["logged"] == [] and [r["name"] for r in beach["reminders"]] == ["Bug spray", "Sunscreen"]
+    assert beach["reminders"][0]["forgotten_on"] == ["Lake"]
+    beach = call("skip_reminders", trip="Beach", items=["Bug spray"])
+    assert [r["name"] for r in beach["reminders"]] == ["Sunscreen"] and beach["skipped"] == ["Bug spray"]
+    assert call("trip_gaps", trip="Beach")["forgotten_before"] == ["Sunscreen"]
+    beach = call("skip_reminders", trip="Beach", items=["bug spray"], skipped=False)
+    assert beach["skipped"] == [] and len(beach["reminders"]) == 2
+    log = call("unlog_forgotten", trip="Lake", items=["sunscreen", log["logged"][1]["id"]])
+    assert log["logged"] == []
+    with pytest.raises(ToolError, match="isn't logged"):
+        call("unlog_forgotten", trip="Lake", items=["Tent"])
+
+
+def test_viewer_hides_other_peoples_personal_items(seeded):
+    call(
+        "add_items",
+        trip="Lake",
+        items=[
+            {"name": "Tent", "category": "Shelter"},
+            {"name": "Book", "category": "Shelter", "owner": "Bob", "personal": True},
+        ],
+    )
+    names = lambda view: [i["name"] for c in view["categories"] for i in c["items"]]  # noqa: E731
+    assert names(call("get_trip", trip="Lake")) == ["Tent", "Book"]
+    assert names(call("get_trip", trip="Lake", viewer="Bob")) == ["Tent", "Book"]
+    alice = call("get_trip", trip="Lake", viewer="Alice Smith")
+    assert names(alice) == ["Tent"] and alice["totals"]["items"] == 1
+    assert [s["name"] for s in call("trip_gaps", trip="Lake", viewer="Alice Smith")["short"]] == ["Tent"]
+    assert "Book (needed)" in call("trip_gaps", trip="Lake")["bringing_by_person"]["Bob"]

@@ -56,7 +56,9 @@ Alice brings 4 of 6 water jugs and Bob 2. A personal item (personal_to) is one p
 own, shown only to them in the app; the rest of the list is shared. Refer to anything by display name or id. Typical flow:
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
-supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought.
+supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought;
+get_forgotten shows the log and reminders, skip_reminders silences one. Pass viewer to get_trip /
+trip_gaps to see a trip as one person does (without other people's personal items).
 Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
 and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
 ("missing") ingredients; add_meals and check_ingredients change them.
@@ -304,12 +306,24 @@ def list_trips() -> list[dict[str, Any]]:
     return out
 
 
+def _as_seen_by(db: Database, trip: Trip, viewer: str | None) -> Trip:
+    """The trip without other people's personal items, when a viewer is given."""
+    if viewer is None:
+        return trip
+    viewer_id = _user_id(db, viewer)
+    return trip.model_copy(update={"items": [i for i in trip.items if i.personal_to in (None, viewer_id)]})
+
+
 @mcp.tool(annotations=READ)
 @_tool_errors
-def get_trip(trip: str) -> dict[str, Any]:
-    """Get a trip's members and every item grouped by category (name or id)."""
+def get_trip(trip: str, viewer: str | None = None) -> dict[str, Any]:
+    """Get a trip's members and every item grouped by category (name or id).
+
+    viewer: see the trip as this person does in the app (name or id): other people's
+    personal items are left out. Without it, everything is listed.
+    """
     db = get_db()
-    return _trip_view(db, _trip(db, trip))
+    return _trip_view(db, _as_seen_by(db, _trip(db, trip), viewer))
 
 
 @mcp.tool(annotations=READ)
@@ -394,7 +408,7 @@ def search_library(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-def trip_gaps(trip: str) -> dict[str, Any]:
+def trip_gaps(trip: str, viewer: str | None = None) -> dict[str, Any]:
     """What still needs attention on a trip.
 
     short: items nobody (or not enough people) has claimed; per-person items list who is missing.
@@ -403,9 +417,10 @@ def trip_gaps(trip: str) -> dict[str, Any]:
     forgotten_before: supplies someone forgot on another trip that aren't on this one yet.
     missing_ingredients: meal ingredients not checked off yet (see get_meals for the plan).
     meals_without_owner: meals nobody owns yet.
+    viewer: only count that person's personal items, not other people's (as in the app).
     """
     db = get_db()
-    t = _trip(db, trip)
+    t = _as_seen_by(db, _trip(db, trip), viewer)
     members = len(t.member_ids)
     short = []
     to_buy: list[str] = []
@@ -683,6 +698,37 @@ def remove_category_from_trip(trip: str, category: str) -> dict[str, Any]:
         return _trip_view(db, svc.remove_trip_category(db, t.id, cid))
 
 
+@mcp.tool(annotations=READ)
+@_tool_errors
+def get_forgotten(trip: str) -> dict[str, Any]:
+    """What did I forget? on a trip.
+
+    logged: what people said they forgot on this trip (who, when).
+    reminders: supplies forgotten on other trips that aren't on this one, with those trips.
+    skipped: reminders this trip chose to ignore (skip_reminders undoes that).
+    """
+    db = get_db()
+    t = _trip(db, trip)
+    elsewhere = svc.forgotten_elsewhere(db, t.id)
+    return {
+        "trip": t.display_name,
+        "logged": [
+            {
+                "id": f.id,
+                "name": _name(db.supplies, f.supply_id),
+                **({"by": _name(db.users, f.by)} if f.by else {}),
+                "at": f.at.isoformat(),
+            }
+            for f in t.forgotten
+        ],
+        "reminders": [
+            {"name": s.display_name, "forgotten_on": [x.display_name for x in elsewhere.get(s.id, [])]}
+            for s in svc.reminders(db, t.id)
+        ],
+        "skipped": [_name(db.supplies, sid) for sid in t.skipped_reminders],
+    }
+
+
 @mcp.tool(annotations=WRITE)
 @_tool_errors
 def log_forgotten(trip: str, items: list[str], who: str | None = None) -> dict[str, Any]:
@@ -699,6 +745,37 @@ def log_forgotten(trip: str, items: list[str], who: str | None = None) -> dict[s
             by_id = name in db.supplies
             t = svc.log_forgotten(db, t.id, ForgottenIn(supply_id=name if by_id else None, new_name=None if by_id else name, by=by))
         return _trip_view(db, t)
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def unlog_forgotten(trip: str, items: list[str]) -> dict[str, Any]:
+    """Take entries off a trip's "What did I forget?" log (supply names, or entry ids from get_forgotten)."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        for ref in items:
+            key = ref.strip().casefold()
+            entry = next(
+                (f for f in t.forgotten if f.id == ref or _name(db.supplies, f.supply_id).casefold() == key), None
+            )
+            if entry is None:
+                raise ToolError(f"'{ref}' isn't logged as forgotten on '{t.display_name}'.")
+            t = svc.remove_forgotten(db, t.id, entry.id)
+        return get_forgotten(t.id)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def skip_reminders(trip: str, items: list[str], skipped: bool = True) -> dict[str, Any]:
+    """Stop (or with skipped=false, resume) reminding a trip about supplies forgotten on other trips."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        for ref in items:
+            supply = _resolve(db.supplies, ref, "supply")
+            t = svc.skip_reminder(db, t.id, supply.id, skipped)
+        return get_forgotten(t.id)
 
 
 @mcp.tool(annotations=WRITE)
