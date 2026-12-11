@@ -176,3 +176,47 @@ def test_old_trip_files_load_without_meals(client, make):
     trip = make.trip()
     t = client.get(f"/api/trips/{trip['id']}").json()
     assert t["meals"] == [] and t["meal_days"] == 0
+
+
+def test_meal_owner(client, make):
+    alice, bob = make.user("Alice"), make.user("Bob")
+    trip = make.trip(member_ids=[alice["id"]])
+    t = add_meal(client, trip["id"], new_name="Curry", owner_id=bob["id"])
+    meal = t["meals"][0]
+    assert meal["owner_id"] == bob["id"] and bob["id"] in t["member_ids"]  # the owner joins
+    base = f"/api/trips/{trip['id']}/meals/{meal['id']}"
+    t = client.patch(base, json={"owner_id": alice["id"]}).json()
+    assert t["meals"][0]["owner_id"] == alice["id"]
+    t = client.patch(base, json={"display_name": "Red curry"}).json()  # unset fields keep the owner
+    assert t["meals"][0]["owner_id"] == alice["id"]
+    t = client.patch(base, json={"owner_id": None}).json()
+    assert t["meals"][0]["owner_id"] is None
+    assert client.patch(base, json={"owner_id": "nobody"}).status_code == 404
+
+    # Leaving the trip, or being deleted, clears ownership.
+    client.patch(base, json={"owner_id": bob["id"]})
+    t = client.delete(f"/api/trips/{trip['id']}/members/{bob['id']}").json()
+    assert t["meals"][0]["owner_id"] is None
+    client.patch(base, json={"owner_id": alice["id"]})
+    client.delete(f"/api/users/{alice['id']}")
+    assert client.get(f"/api/trips/{trip['id']}").json()["meals"][0]["owner_id"] is None
+
+
+def test_owner_claims_short_ingredients(client, make):
+    alice, bob = make.user("Alice"), make.user("Bob")
+    trip = make.trip(member_ids=[alice["id"], bob["id"]])
+    t = add_meal(client, trip["id"], new_name="Burritos")
+    meal_id = t["meals"][0]["id"]
+    base = f"/api/trips/{trip['id']}/meals/{meal_id}"
+    assert client.post(f"{base}/claim").status_code == 400  # no owner yet
+    client.post(f"{base}/ingredients", json={"new_name": "Tortillas", "count": 8})
+    client.post(f"{base}/ingredients", json={"new_name": "Rice", "owner_id": bob["id"]})
+    t = client.post(f"{base}/ingredients", json={"new_name": "Salsa", "count": 3}).json()
+    salsa = next(i for i in ingredients(t, meal_id) if i["count"] == 3)
+    client.put(f"/api/trips/{trip['id']}/items/{salsa['id']}/contributions/{alice['id']}", json={"count": 1})
+    client.patch(base, json={"owner_id": alice["id"]})
+    t = client.post(f"{base}/claim").json()
+    claims = {i["count"]: {c["owner_id"]: c["count"] for c in i["contributions"]} for i in ingredients(t, meal_id)}
+    assert claims[8] == {alice["id"]: 8}
+    assert claims[1] == {bob["id"]: 1}  # already covered: left alone
+    assert claims[3] == {alice["id"]: 3}  # topped up

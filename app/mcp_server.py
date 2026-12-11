@@ -179,6 +179,7 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
             "day": m.day + 1,
             "slot": m.slot.value,
             "name": m.display_name,
+            **({"owner": _name(db.users, m.owner_id)} if m.owner_id else {}),
             "ingredients": [_item_view(db, trip, i) for i in trip.items if i.meal_id == m.id],
         }
         for m in sorted(trip.meals, key=lambda m: (m.day, list(MealSlot).index(m.slot)))
@@ -229,7 +230,8 @@ def trip_markdown(db: Database, trip: Trip) -> str:
         lines.append("## Meals")
         for m in view["meals"]:
             names = ", ".join(i["name"] for i in m["ingredients"])
-            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{f' ({names})' if names else ''}")
+            owner = f" — {m['owner']}" if m.get("owner") else ""
+            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}{f' ({names})' if names else ''}")
         lines.append("")
     return "\n".join(lines)
 

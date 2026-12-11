@@ -86,7 +86,11 @@ def delete_user(db: Database, user_id: str) -> None:
     with db.lock:
         _require(db.users, user_id, "User")
         for trip in db.trips.all():
-            if user_id in trip.member_ids or any(i.contribution(user_id) for i in trip.items):
+            if (
+                user_id in trip.member_ids
+                or any(i.contribution(user_id) for i in trip.items)
+                or any(m.owner_id == user_id for m in trip.meals)
+            ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
         db.users.delete(user_id)
 
@@ -95,6 +99,9 @@ def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     trip.member_ids = [m for m in trip.member_ids if m != user_id]
     for item in trip.items:
         item.contributions = [c for c in item.contributions if c.owner_id != user_id]
+    for meal in trip.meals:
+        if meal.owner_id == user_id:
+            meal.owner_id = None
 
 
 # --- Categories --------------------------------------------------------------
@@ -392,7 +399,10 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
     with db.lock:
         source = _require(db.trips, trip_id, "Trip")
         keep_owners = body.keep_owners and body.keep_members
-        meals = [m.model_copy(update={"id": new_id()}) for m in source.meals]
+        meals = [
+            m.model_copy(update={"id": new_id(), "owner_id": m.owner_id if body.keep_members else None})
+            for m in source.meals
+        ]
         meal_ids = {old.id: new.id for old, new in zip(source.meals, meals, strict=True)}
         items = [
             TripItem(
@@ -767,12 +777,21 @@ def add_trip_meal(db: Database, trip_id: str, body: TripMealIn) -> Trip:
         else:
             raise Invalid("meal_id or new_name is required")
         ingredients = [(db.supplies.get(x.supply_id), x.count) for x in library.ingredients]
+        if body.owner_id:
+            _require(db.users, body.owner_id, "User")
 
         def apply(trip: Trip) -> None:
             meal = TripMeal(
-                display_name=library.display_name, day=body.day, slot=body.slot, meal_id=library.id, notes=body.notes
+                display_name=library.display_name,
+                day=body.day,
+                slot=body.slot,
+                meal_id=library.id,
+                owner_id=body.owner_id,
+                notes=body.notes,
             )
             trip.meals.append(meal)
+            if meal.owner_id:
+                _ensure_member(trip, meal.owner_id)
             for supply, count in ingredients:
                 if supply is not None:
                     _ingredient_item(trip, meal, supply, count, None)
@@ -781,12 +800,44 @@ def add_trip_meal(db: Database, trip_id: str, body: TripMealIn) -> Trip:
 
 
 def update_trip_meal(db: Database, trip_id: str, trip_meal_id: str, patch: TripMealPatch) -> Trip:
-    changes = {k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None}
+    """Rename, move or annotate a meal, or set its owner (who joins the trip; null clears it)."""
+    with db.lock:
+        changes = {
+            k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None or k == "owner_id"
+        }
+        if changes.get("owner_id"):
+            _require(db.users, changes["owner_id"], "User")
+
+        def apply(trip: Trip) -> None:
+            meal = _find_meal(trip, trip_meal_id)
+            updated = TripMeal.model_validate(meal.model_dump() | changes)
+            trip.meals = [updated if m.id == meal.id else m for m in trip.meals]
+            if updated.owner_id:
+                _ensure_member(trip, updated.owner_id)
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def claim_meal_ingredients(db: Database, trip_id: str, trip_meal_id: str) -> Trip:
+    """Give the meal's owner every ingredient nobody (or not enough people) has claimed yet."""
 
     def apply(trip: Trip) -> None:
         meal = _find_meal(trip, trip_meal_id)
-        updated = TripMeal.model_validate(meal.model_dump() | changes)
-        trip.meals = [updated if m.id == meal.id else m for m in trip.meals]
+        if not meal.owner_id:
+            raise Invalid("This meal has no owner")
+        for item in trip.items:
+            if item.meal_id != meal.id:
+                continue
+            mine = item.contribution(meal.owner_id)
+            short = item.target(len(trip.member_ids)) - item.covered()
+            if item.per_person:
+                if not mine:
+                    _upsert_contribution(trip, item, meal.owner_id, ContributionPatch())
+            elif short > 0:
+                if mine:
+                    mine.count += short
+                else:
+                    _upsert_contribution(trip, item, meal.owner_id, ContributionPatch())
 
     return _mutate_trip(db, trip_id, apply)
 

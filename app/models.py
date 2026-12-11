@@ -144,6 +144,7 @@ class TripMeal(Entity):
     day: int = Field(default=0, ge=0)  # 0 = the first day of the trip
     slot: MealSlot = MealSlot.DINNER
     meal_id: str | None = None
+    owner_id: str | None = None  # who is in charge of (cooking) this meal
     notes: str = ""
 
 
@@ -363,6 +364,7 @@ class TripMealIn(BaseModel):
     slot: MealSlot = MealSlot.DINNER
     meal_id: str | None = None
     new_name: str | None = None
+    owner_id: str | None = None
     notes: str = ""
 
 
@@ -370,6 +372,7 @@ class TripMealPatch(BaseModel):
     display_name: str | None = None
     day: int | None = Field(default=None, ge=0)
     slot: MealSlot | None = None
+    owner_id: str | None = None  # null clears the owner
     notes: str | None = None
 
 

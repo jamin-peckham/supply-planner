@@ -870,3 +870,41 @@ body {
 .meal .quick-add {
   padding: 0 0.4rem 0.4rem;
 }
+
+.meal-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.meal-toggle {
+  margin-right: -0.2rem;
+}
+
+.meal-head .meal-name {
+  cursor: pointer;
+}
+
+.meal.is-collapsed {
+  padding-bottom: 0.35rem;
+}
+
+.meal-owner .bi {
+  font-size: 0.7em;
+  margin-right: 0.1em;
+}
+
+.meal-toggle[aria-expanded="true"] .lib-chevron {
+  transform: rotate(90deg);
+}
+
+.meal-head {
+  padding-left: 0.2rem;
+}
+
+.meal-owner.chip-slot .bi {
+  font-size: 0.85em;
+  margin: 0;
+}

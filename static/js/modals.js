@@ -316,6 +316,12 @@ export function pickMealSlot(trip, what, { title, day = 0, slot = 'dinner', subm
   });
 }
 
+/** Trip members first, then everyone else (who joins the trip when picked). */
+const people = (trip) => [
+  ...trip.member_ids.filter((id) => store.maps.users.has(id)).map((id) => ({ value: id, label: store.name('users', id) })),
+  ...store.users.filter((u) => !trip.member_ids.includes(u.id)).map((u) => ({ value: u.id, label: `${u.display_name} (joins the trip)` })),
+];
+
 /** Choose a library meal or name a new one for a day slot. Resolves the request body or null. */
 export function chooseMeal(trip, day, slot) {
   const options = store.meals.map((m) => ({ value: m.id, label: `${m.display_name}${m.ingredients.length ? ` (${m.ingredients.length} ingredients)` : ''}` }));
@@ -328,10 +334,19 @@ export function chooseMeal(trip, day, slot) {
         ? [{ name: 'meal_id', label: 'From the library', type: 'select', options: [{ value: '', label: '—' }, ...options], help: 'Its ingredients come along.' }]
         : []),
       { name: 'new_name', label: options.length ? '…or a new meal' : 'New meal', placeholder: 'e.g. Chili', help: 'Saved to the library so you can reuse it.' },
+      {
+        name: 'owner_id',
+        label: 'Owner',
+        type: 'select',
+        options: [{ value: '', label: '— nobody yet —' }, ...people(trip)],
+        value: store.currentUserId ?? '',
+        help: 'Who is in charge of this meal. They can take on its unclaimed ingredients in one tap.',
+      },
     ],
     onSubmit: (v) => {
-      if (v.meal_id) return { meal_id: v.meal_id, day, slot };
-      if (v.new_name?.trim()) return { new_name: v.new_name.trim(), day, slot };
+      const owner_id = v.owner_id || null;
+      if (v.meal_id) return { meal_id: v.meal_id, day, slot, owner_id };
+      if (v.new_name?.trim()) return { new_name: v.new_name.trim(), day, slot, owner_id };
       toast('Pick a meal or type a name.', 'warning');
       throw new Error('no meal');
     },
