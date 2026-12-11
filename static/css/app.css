@@ -863,3 +863,294 @@ body {
     transition: none;
   }
 }
+
+/* --- Meal planner --------------------------------------------------------- */
+
+.view-tabs .nav-link {
+  padding: 0.35rem 0.1rem;
+  font-size: 0.9rem;
+}
+
+.view-tabs .badge {
+  font-size: 0.65rem;
+  vertical-align: 0.1em;
+}
+
+.day-card {
+  border-radius: var(--sp-radius);
+}
+
+.day-card .card-header {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+  padding: 0.6rem 0.6rem 0.6rem 0.9rem;
+}
+
+.meal-slot {
+  border-top: 1px solid var(--bs-border-color-translucent);
+  padding-bottom: 0.25rem;
+}
+
+.meal-slot:first-of-type {
+  border-top: 0;
+}
+
+.meal-slot.drop-over {
+  background: var(--bs-primary-bg-subtle);
+}
+
+.slot-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.6rem 0.15rem 0.9rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bs-secondary-color);
+}
+
+.meal {
+  margin: 0.25rem 0.5rem 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: calc(var(--sp-radius) - 0.25rem);
+  background: var(--bs-body-bg);
+}
+
+.meal.drop-over {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0 0 2px var(--bs-primary-border-subtle);
+}
+
+.meal-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.35rem 0 0.6rem;
+}
+
+.meal-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meal.is-done .meal-name {
+  text-decoration: line-through;
+  color: var(--bs-secondary-color);
+}
+
+.meal-notes {
+  padding: 0 0.6rem;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+
+.ingredients {
+  list-style: none;
+  margin: 0;
+  padding: 0.2rem 0;
+}
+
+.ingredient {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.15rem 0.35rem 0.15rem 0.6rem;
+}
+
+.ingredient:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.ingredient-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ingredient-amount {
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+  white-space: nowrap;
+}
+
+.ingredient.is-checked .ingredient-name {
+  text-decoration: line-through;
+  color: var(--bs-secondary-color);
+}
+
+/* Edit/remove stay out of the way until the row is hovered (always shown on touch). */
+.ingredient .btn-icon {
+  opacity: 0;
+}
+
+.ingredient:hover .btn-icon,
+.ingredient .btn-icon:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ingredient .btn-icon {
+    opacity: 1;
+  }
+}
+
+.ingredient-amount-input {
+  max-width: 9rem;
+}
+
+.meal .quick-add {
+  padding: 0 0.4rem 0.4rem;
+}
+
+.meal-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.meal-toggle {
+  margin-right: -0.2rem;
+}
+
+.meal-head .meal-name {
+  cursor: pointer;
+}
+
+.meal.is-collapsed {
+  padding-bottom: 0.35rem;
+}
+
+.meal-owner .bi {
+  font-size: 0.7em;
+  margin-right: 0.1em;
+}
+
+.meal-toggle[aria-expanded="true"] .lib-chevron {
+  transform: rotate(90deg);
+}
+
+.meal-head {
+  padding-left: 0.2rem;
+}
+
+.meal-owner.chip-slot .bi {
+  font-size: 0.85em;
+  margin: 0;
+}
+
+/* --- What did I forget? ---------------------------------------------------- */
+
+.forgot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.forgot-panel,
+.forgot-reminders {
+  background: var(--bs-body-bg);
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--sp-radius);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.forgot-panel {
+  display: grid;
+  gap: 0.6rem;
+  border-left: 4px solid var(--bs-info);
+}
+
+.forgot-add {
+  display: flex;
+  gap: 0.4rem;
+  max-width: 32rem;
+}
+
+.forgot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.forgot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bs-info-bg-subtle);
+  border-radius: 999px;
+  padding: 0.15rem 0.45rem;
+  font-size: 0.85rem;
+}
+
+.forgot-chip .avatar {
+  width: 1.3rem;
+  height: 1.3rem;
+  font-size: 0.6rem;
+  margin-left: -0.25rem;
+}
+
+.forgot-chip .btn-close,
+.reminder-chip .btn-close {
+  font-size: 0.55rem;
+}
+
+.forgot-reminders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  background: var(--bs-warning-bg-subtle);
+  border-color: var(--bs-warning-border-subtle);
+}
+
+.reminder-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--bs-warning-text-emphasis);
+}
+
+.reminder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  background: var(--bs-body-bg);
+  border: 1px solid var(--bs-warning-border-subtle);
+  border-radius: 999px;
+  padding-right: 0.45rem;
+}
+
+.reminder-chip .btn {
+  --bs-btn-padding-y: 0.1rem;
+  --bs-btn-padding-x: 0.5rem;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.forgot-flag {
+  color: var(--bs-warning);
+  font-size: 0.75rem;
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .reminder-chip .btn {
+    --bs-btn-padding-y: 0.3rem;
+  }
+}

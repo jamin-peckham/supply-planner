@@ -1,4 +1,4 @@
-// Main screen: the open trip as a grid of category cards.
+// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner.
 // Cards and items each show two direct controls (select checkbox, remove). An item's
 // chips are the people bringing it: tap one to step it from still-to-get to has-it to
 // packed, + to claim it yourself.
@@ -8,6 +8,8 @@ import { addToTrip, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
+import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
+import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, target } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
@@ -53,6 +55,8 @@ function loadFilter() {
 const filter = loadFilter();
 const saveFilter = () => storage.set('boardFilters', filter);
 const filtering = () => filter.mine || filter.states.length > 0;
+/** The Mine filter is on (and I know who I am). The meal planner uses it to show my meals. */
+export const mineFilterOn = () => filter.mine && !!me();
 
 function matchesFilter(trip, item) {
   const onlyMine = filter.mine && !!me();
@@ -62,6 +66,9 @@ function matchesFilter(trip, item) {
 }
 
 const board = () => document.getElementById('board');
+
+// Which part of the trip is showing: 'supplies' (category cards) or 'meals'.
+let view = storage.get('boardView', 'supplies') === 'meals' ? 'meals' : 'supplies';
 const findItem = (id) => store.trip?.items.find((i) => i.id === id);
 
 // Selected item ids. Local to this browser; cleared when another trip opens.
@@ -126,31 +133,46 @@ function headerHtml(trip) {
       <button type="button" class="btn btn-sm btn-outline-secondary" data-act="trip-menu" title="More" aria-label="More trip actions"><i class="bi bi-three-dots"></i></button>
     </div>
     <div class="members mt-2">${chips || '<span class="text-body-secondary small">No members yet — drag users here or use + in the sidebar.</span>'}${join}</div>
+    ${viewTabsHtml(trip)}
     <div class="d-flex align-items-center gap-3 flex-wrap mt-2">
       <div class="progress flex-grow-1" role="progressbar" aria-label="Packed" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
         <div class="progress-bar bg-success" style="width:${pct}%"></div>
       </div>
       <span class="small text-nowrap"><strong>${packed}</strong>/${total} packed</span>
       <span class="badge text-bg-warning-subtle border border-warning-subtle text-warning-emphasis">${needed} needed</span>
+      ${view === 'meals' ? '' : toggleButtonHtml(trip)}
       ${filterBarHtml()}
     </div>
     ${helpHtml()}
   </header>`;
 }
 
+function viewTabsHtml(trip) {
+  const tab = (key, icon, label, n) =>
+    `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
+      <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
+  return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
+    ${tab('supplies', 'bi-backpack2', 'Supplies', trip.items.length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
+  </nav>`;
+}
+
 function filterBarHtml() {
   const toggle = (on, attrs, label, title) =>
     `<button type="button" class="btn btn-outline-secondary${on ? ' active' : ''}" aria-pressed="${on}" ${attrs} title="${esc(title)}">${label}</button>`;
-  const mineBtn = toggle(filter.mine, 'data-act="filter-mine"', '<i class="bi bi-person"></i> Mine', me() ? 'Only what you\'re bringing' : 'Pick yourself in "I am" first');
-  const states = Object.entries(STATES)
-    .map(([k, s]) => toggle(filter.states.includes(k), `data-act="filter-state" data-state="${k}"`, s.label, s.title))
-    .join('');
+  const mineBtn = toggle(filter.mine, 'data-act="filter-mine"', '<i class="bi bi-person"></i> Mine', me() ? (view === 'meals' ? 'Only meals you own' : 'Only what you\'re bringing') : 'Pick yourself in "I am" first');
+  // Lifecycle states are about supplies; meals only narrow by owner (Mine).
+  const states =
+    view === 'meals'
+      ? ''
+      : Object.entries(STATES)
+          .map(([k, s]) => toggle(filter.states.includes(k), `data-act="filter-state" data-state="${k}"`, s.label, s.title))
+          .join('');
   const clear = filtering()
     ? '<button type="button" class="btn btn-sm btn-link filter-clear" data-act="filter-clear" title="Show everything">Clear</button>'
     : '';
   return `<div class="board-filters" role="group" aria-label="Filter items">
       <div class="btn-group btn-group-sm">${mineBtn}</div>
-      <div class="btn-group btn-group-sm" role="group" aria-label="Filter by state">${states}</div>
+      ${states ? `<div class="btn-group btn-group-sm" role="group" aria-label="Filter by state">${states}</div>` : ''}
       ${clear}
     </div>`;
 }
@@ -214,6 +236,7 @@ function itemHtml(trip, item) {
     ${GRIP}
     <input class="form-check-input mt-0" type="checkbox" data-act="select-item" aria-label="Select ${esc(name)}">
     <span class="item-name" title="${esc(item.notes || name)}">${esc(name)}</span>
+    ${itemFlagHtml(trip, item)}
     ${fraction}
     ${chipsHtml(trip, item)}
     <button type="button" class="btn btn-icon" data-act="remove-item" title="Remove from trip" aria-label="Remove ${esc(name)}"><i class="bi bi-x-lg"></i></button>
@@ -239,7 +262,7 @@ function cardHtml(trip, categoryId) {
       <button type="button" class="btn btn-icon" data-act="remove-cat" title="Remove from trip" aria-label="Remove ${esc(name)} from trip"><i class="bi bi-x-lg"></i></button>
     </div>
     <ul class="items">${body}</ul>
-    <form class="quick-add" data-act="quick-add">
+    <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="Add supply…" aria-label="Add supply to ${esc(name)}">
       <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
     </form>
@@ -256,13 +279,18 @@ function supplyOptions(categoryId) {
 
 function tripHtml(trip) {
   const cards = trip.category_ids.map((c) => cardHtml(trip, c)).join('');
-  return `${headerHtml(trip)}
+  const body =
+    view === 'meals'
+      ? mealsHtml(trip)
+      : `${forgotHtml(trip)}
     <div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>
         <small>or drag categories, supplies and sets here</small>
       </div>
-    </div>
+    </div>`;
+  return `${headerHtml(trip)}
+    ${body}
     <div class="board-footer">
       ${reordering ? '<button type="button" class="btn btn-primary reorder-done" data-act="end-reorder"><i class="bi bi-check2"></i><span>Done</span></button>' : ''}
       <div class="bulk-bar" role="toolbar" aria-label="Selected items" hidden></div>
@@ -458,10 +486,8 @@ export function renderBoard() {
   const root = board();
   // Keep focus and text in a quick-add box across background re-renders.
   const active = document.activeElement;
-  const keep =
-    active?.closest?.('.quick-add') && root.contains(active)
-      ? { cat: active.closest('.cat-card').dataset.categoryId, value: active.value, pos: active.selectionStart }
-      : null;
+  const focusKey = root.contains(active) && active.matches('input') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
+  const keep = focusKey ? { key: focusKey, value: active.value, pos: active.selectionStart } : null;
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
@@ -484,6 +510,7 @@ export function renderBoard() {
   if (sameTrip) root.scrollTop = scrollTop;
 
   root.querySelectorAll('.cat-card').forEach(cardDropZone);
+  mealDropZones(root);
 
   // Drop selected ids that are gone or hidden by the filter.
   const shown = new Set(visibleIds());
@@ -491,7 +518,7 @@ export function renderBoard() {
   syncSelection();
 
   if (keep) {
-    const input = root.querySelector(`.cat-card[data-category-id="${keep.cat}"] .quick-add input`);
+    const input = root.querySelector(`[data-focus-key="${keep.key}"] input`);
     if (input) {
       input.value = keep.value;
       input.focus({ preventScroll: true });
@@ -597,6 +624,7 @@ function tripMenu(anchor) {
     { label: reordering ? 'Done reordering' : 'Reorder', icon: 'bi-arrow-down-up', action: () => setReordering(!reordering) },
     { label: 'Use as template…', icon: 'bi-copy', action: () => cloneFrom(trip) },
     { label: 'Save as standard set…', icon: 'bi-collection', action: () => saveAsSet(trip) },
+    { label: 'What did I forget?…', icon: 'bi-patch-question', action: openForgot },
     { label: 'Close trip', icon: 'bi-x-circle', action: () => store.openTrip(null) },
     'divider',
     { label: 'Delete trip…', icon: 'bi-trash', danger: true, action: () => removeEntity('trip', trip.id) },
@@ -676,9 +704,18 @@ function itemMenu(e, item) {
       action: () => tripCall('patch', `/items/${item.id}`, { per_person: !item.per_person }),
     },
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
+    forgotItemAction(item),
     'divider',
     { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => tripCall('del', `/items/${item.id}`) },
   ]);
+}
+
+/** "I forgot this": log an item that was on the list but didn't make it (or undo that). */
+function forgotItemAction(item) {
+  const entry = entryFor(store.trip, item.supply_id);
+  return entry
+    ? { label: 'Not forgotten after all', icon: 'bi-patch-check', action: () => tripCall('del', `/forgotten/${entry.id}`) }
+    : { label: 'I forgot this', icon: 'bi-patch-question', action: () => logForgotten({ supply_id: item.supply_id }) };
 }
 
 function cardMenu(e, categoryId) {
@@ -698,7 +735,7 @@ export function initBoard() {
 
   // The whole board is the outer drop zone; category cards are inner zones.
   dropZone(root, {
-    accepts: (p) => !!store.trip && ['category', 'supply', 'set', 'user', 'trip'].includes(p.type),
+    accepts: (p) => !!store.trip && ['category', 'supply', 'set', 'user', 'trip', 'meal'].includes(p.type),
     onDrop: (p) => addToTrip(p.type, p.id),
   });
 
@@ -711,9 +748,15 @@ export function initBoard() {
       return;
     }
     const act = el.dataset.act;
+    if (handleForgotAction(act, el)) return;
     const itemEl = el.closest('.item');
     const cardEl = el.closest('.cat-card');
+    if (handleMealClick(act, el)) return;
     switch (act) {
+      case 'view':
+        view = el.dataset.view;
+        storage.set('boardView', view);
+        return renderBoard();
       case 'new-trip':
         return createEntity('trip');
       case 'open-trip':
@@ -786,7 +829,10 @@ export function initBoard() {
     }
   });
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.matches('.add-card')) addCategoryPrompt();
+    if (e.key === 'Enter' && e.target.matches('.add-card')) {
+      if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
+      else addCategoryPrompt();
+    }
     // Left/right arrows page through help while focus is inside it.
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (step && e.target.closest('.trip-help') && !e.target.closest('input, textarea, select')) {
@@ -802,10 +848,15 @@ export function initBoard() {
     else if (reordering) setReordering(false);
   }, true); // capture: run before the context menu closes itself on the same Escape
   root.addEventListener('submit', (e) => {
+    if (e.target.closest('.forgot-add')) {
+      e.preventDefault();
+      return submitForgot(e.target.closest('.forgot-add'));
+    }
     const form = e.target.closest('.quick-add');
     if (!form) return;
     e.preventDefault();
-    quickAdd(form);
+    if (form.dataset.act === 'quick-add-ingredient') quickAddIngredient(form);
+    else quickAdd(form);
   });
   root.addEventListener('dblclick', (e) => {
     const itemEl = e.target.closest('.item');
@@ -825,6 +876,8 @@ export function initBoard() {
       else if (item) itemMenu(e, item);
       return;
     }
+    const mealEl = e.target.closest('.meal');
+    if (mealEl) return mealMenu(e, mealEl.dataset.mealId);
     const cardEl = e.target.closest('.cat-card');
     if (cardEl) return cardMenu(e, cardEl.dataset.categoryId);
     if (e.target.closest('.trip-header')) return tripMenu(e);

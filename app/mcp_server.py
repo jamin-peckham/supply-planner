@@ -29,9 +29,11 @@ from .models import (
     UNCATEGORIZED_ID,
     CloneIn,
     ContributionPatch,
+    ForgottenIn,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
+    MealSlot,
     Status,
     SupplyIn,
     Trip,
@@ -48,7 +50,8 @@ member when per_person) and contributions: who brings how many, each with its ow
 (needed = still to buy, owned) and packed flag. Several people can share one item, e.g.
 Alice brings 4 of 6 water jugs and Bob 2. Refer to anything by display name or id. Typical flow:
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
-then add_items / update_items in bulk. trip_gaps shows what still needs attention.
+then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
+supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -164,6 +167,19 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     for cid in trip.category_ids:
         items = [_item_view(db, trip, i) for i in trip.items if i.category_id == cid]
         categories.append({"category": _name(db.categories, cid), "items": items})
+    meals = [
+        {
+            "id": m.id,
+            "day": m.day + 1,
+            "slot": m.slot.value,
+            "name": m.display_name,
+            **({"owner": _name(db.users, m.owner_id)} if m.owner_id else {}),
+            "ingredients": [
+                {"name": x.name, **({"amount": x.amount} if x.amount else {}), "checked": x.checked} for x in m.ingredients
+            ],
+        }
+        for m in sorted(trip.meals, key=lambda m: (m.day, list(MealSlot).index(m.slot)))
+    ]
     total = len(trip.items)
     members = len(trip.member_ids)
     return {
@@ -180,6 +196,12 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
             "to_buy": sum(c.status == Status.NEEDED for i in trip.items for c in i.contributions),
         },
         "categories": categories,
+        **({"meals": meals} if meals else {}),
+        **(
+            {"forgotten": [_name(db.supplies, f.supply_id) for f in trip.forgotten]}
+            if trip.forgotten
+            else {}
+        ),
     }
 
 
@@ -204,6 +226,15 @@ def trip_markdown(db: Database, trip: Trip) -> str:
             lines.append(f"- [{box}] {i['name']}{each} {i['covered']}/{i['target']} — {who or 'unclaimed'}")
         if not cat["items"]:
             lines.append("- (empty)")
+        lines.append("")
+    if view.get("meals"):
+        lines.append("## Meals")
+        for m in view["meals"]:
+            owner = f" — {m['owner']}" if m.get("owner") else ""
+            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}")
+            for x in m["ingredients"]:
+                amount = f" ({x['amount']})" if x.get("amount") else ""
+                lines.append(f"  - [{'x' if x['checked'] else ' '}] {x['name']}{amount}")
         lines.append("")
     return "\n".join(lines)
 
@@ -287,6 +318,7 @@ def trip_gaps(trip: str) -> dict[str, Any]:
     short: items nobody (or not enough people) has claimed; per-person items list who is missing.
     to_buy: claims whose owner still has to get the item. unpacked: claims not packed yet.
     bringing_by_person: each member's packing list.
+    forgotten_before: supplies someone forgot on another trip that aren't on this one yet.
     """
     db = get_db()
     t = _trip(db, trip)
@@ -317,6 +349,7 @@ def trip_gaps(trip: str) -> dict[str, Any]:
         "unpacked": unpacked,
         "empty_categories": [_name(db.categories, c) for c in t.category_ids if not any(i.category_id == c for i in t.items)],
         "bringing_by_person": by_person,
+        "forgotten_before": [s.display_name for s in svc.reminders(db, t.id)],
     }
 
 
@@ -435,8 +468,9 @@ def add_categories(trip: str, categories: list[str]) -> dict[str, Any]:
 def add_items(trip: str, items: list[ItemSpec]) -> dict[str, Any]:
     """Add supplies to a trip in bulk. Unknown supplies and categories are added to the library.
 
-    A supply appears once per category. Adding it again with an owner adds that person's
-    claim to the existing item (raising its count if needed) instead of a second row.
+    A supply appears once per category. Adding it again raises the existing item's count
+    by `count` (default: the supply's default count) instead of making a second row; with
+    an owner, that person's claim grows by the same amount.
     """
     db = get_db()
     with db.lock:
@@ -550,6 +584,24 @@ def remove_category_from_trip(trip: str, category: str) -> dict[str, Any]:
         t = _trip(db, trip)
         cid = _resolve(db.categories, category, "category").id
         return _trip_view(db, svc.remove_trip_category(db, t.id, cid))
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def log_forgotten(trip: str, items: list[str], who: str | None = None) -> dict[str, Any]:
+    """What did I forget? Record supplies someone wished they had brought on a trip.
+
+    Unknown names are added to the library. Future trips are reminded about them
+    (trip_gaps.forgotten_before), and trips cloned from this one include them.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        by = _user_id(db, who)
+        for name in items:
+            by_id = name in db.supplies
+            t = svc.log_forgotten(db, t.id, ForgottenIn(supply_id=name if by_id else None, new_name=None if by_id else name, by=by))
+        return _trip_view(db, t)
 
 
 @mcp.tool(annotations=WRITE)

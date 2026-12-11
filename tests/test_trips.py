@@ -38,8 +38,41 @@ def test_adding_supply_again_adds_a_claim_not_a_row(client, make):
     assert [c["owner_id"] for c in item["contributions"]] == [a["id"], b["id"]]
     assert item["count"] == 2  # the target grows to cover both
     assert set(trip["member_ids"]) == {a["id"], b["id"]}  # owners join automatically
-    # without an owner, adding it again changes nothing
-    assert client.post(f"/api/trips/{t['id']}/items", json={"supply_id": s["id"]}).json()["version"] == trip["version"]
+
+
+def test_adding_supply_again_increases_the_count(client, make):
+    s = make.supply("Water", default_count=2)
+    a = make.user("A")
+    t = make.trip()
+    add = lambda **body: client.post(f"/api/trips/{t['id']}/items", json={"supply_id": s["id"], **body}).json()
+    add()
+    # without an owner: one more default amount, still one row
+    trip = add()
+    assert len(trip["items"]) == 1 and trip["items"][0]["count"] == 4
+    # an explicit count adds that many
+    assert add(count=3)["items"][0]["count"] == 7
+    # with an owner: the target and their claim both grow
+    item = add(owner_id=a["id"], count=1)["items"][0]
+    assert item["count"] == 8 and item["contributions"][0]["count"] == 1
+    item = add(owner_id=a["id"], count=1)["items"][0]
+    assert item["count"] == 9 and item["contributions"][0]["count"] == 2
+    # another card is a separate item
+    cat = make.category("Kitchen")
+    trip = add(category_id=cat["id"])
+    assert [i["count"] for i in trip["items"]] == [9, 2]
+
+
+def test_adding_per_person_supply_again_keeps_one_each(client, make):
+    s = make.supply("Sleeping bag")
+    a = make.user("A")
+    t = make.trip()
+    add = lambda **body: client.post(f"/api/trips/{t['id']}/items", json={"supply_id": s["id"], **body}).json()
+    item_id = add()["items"][0]["id"]
+    client.patch(f"/api/trips/{t['id']}/items/{item_id}", json={"per_person": True})
+    item = add(owner_id=a["id"])["items"][0]
+    assert item["count"] == 1 and item["contributions"][0]["count"] == 1
+    item = add(owner_id=a["id"])["items"][0]
+    assert item["count"] == 1 and item["contributions"][0]["count"] == 1
 
 
 def test_contributions_split_an_item(client, make):
@@ -283,7 +316,7 @@ def test_revision_reports_what_changed(client, make):
     """Per-kind and per-trip revisions let browsers refetch only what changed."""
     a, b = make.trip("A"), make.trip("B")
     before = client.get("/api/revision").json()
-    assert set(before["kinds"]) == {"users", "categories", "supplies", "standard_sets", "trips"}
+    assert set(before["kinds"]) == {"users", "categories", "supplies", "standard_sets", "meals", "trips"}
     assert set(before["trips"]) == {a["id"], b["id"]}
 
     client.patch(f"/api/trips/{a['id']}", json={"display_name": "A2"})

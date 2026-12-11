@@ -1,7 +1,7 @@
 // Modal dialogs: a generic form builder, a confirm dialog and an editor per object type.
 import { api } from './api.js';
-import { store, UNCATEGORIZED_ID } from './store.js';
-import { esc } from './ui.js';
+import { MEAL_SLOTS, mealDayCount, mealDayLabel, store, UNCATEGORIZED_ID } from './store.js';
+import { esc, toast } from './ui.js';
 
 let seq = 0;
 
@@ -240,6 +240,103 @@ export function editSet(set = null) {
       categoryChecklist('category_ids', 'Categories (added to the trip even when empty)', set?.category_ids ?? []),
     ],
     onSubmit: (v) => (set ? api.patch(`/standard-sets/${set.id}`, v) : api.post('/standard-sets', v)),
+  });
+}
+
+/** Ingredient rows: a name and an optional amount ("2 lb", "1 can"). */
+function ingredientsField(initial) {
+  const row = (r = {}) => `<div class="set-row ingredient-row d-flex gap-2 mb-2">
+      <input class="form-control form-control-sm" data-k="name" value="${esc(r.name ?? '')}" placeholder="Ingredient, e.g. Eggs" aria-label="Ingredient">
+      <input class="form-control form-control-sm ingredient-amount-input" data-k="amount" value="${esc(r.amount ?? '')}" placeholder="Amount" aria-label="Amount">
+      <button type="button" class="btn btn-sm btn-outline-danger" data-remove-row aria-label="Remove ingredient"><i class="bi bi-x-lg"></i></button>
+    </div>`;
+  return {
+    name: 'ingredients',
+    label: 'Ingredients',
+    type: 'custom',
+    render: () => `<div class="set-rows">${initial.map(row).join('')}</div>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-add-row><i class="bi bi-plus-lg"></i> Add ingredient</button>`,
+    mount(el) {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-add-row]')) {
+          el.querySelector('.set-rows').insertAdjacentHTML('beforeend', row());
+          el.querySelector('.ingredient-row:last-child [data-k=name]').focus();
+        }
+        e.target.closest('[data-remove-row]')?.closest('.set-row').remove();
+      });
+    },
+    read: (el) =>
+      [...el.querySelectorAll('.ingredient-row')]
+        .map((r) => ({ name: r.querySelector('[data-k=name]').value.trim(), amount: r.querySelector('[data-k=amount]').value.trim() }))
+        .filter((x) => x.name),
+  };
+}
+
+export function editMeal(meal = null) {
+  return formModal({
+    title: meal ? `Edit ${meal.display_name}` : 'New meal',
+    submitLabel: meal ? 'Save' : 'Create',
+    size: 'modal-lg',
+    fields: [
+      { name: 'display_name', label: 'Name', value: meal?.display_name ?? '', required: true, placeholder: 'e.g. Pancakes' },
+      { name: 'description', label: 'Notes', type: 'textarea', value: meal?.description ?? '' },
+      ingredientsField(meal?.ingredients ?? []),
+    ],
+    onSubmit: (v) => (meal ? api.patch(`/meals/${meal.id}`, v) : api.post('/meals', v)),
+  });
+}
+
+const dayOptions = (trip, extra = 0) =>
+  Array.from({ length: mealDayCount(trip) + extra }, (_, d) => ({ value: String(d), label: mealDayLabel(trip, d, { short: true }) }));
+const slotOptions = () => MEAL_SLOTS.map((s) => ({ value: s.key, label: s.label }));
+
+/** Ask which day and meal to put something in. Resolves { day, slot } or null. */
+export function pickMealSlot(trip, what, { title, day = 0, slot = 'dinner', submitLabel = 'Add' } = {}) {
+  return formModal({
+    title: title ?? `Add “${what}” to…`,
+    submitLabel,
+    fields: [
+      { name: 'day', label: 'Day', type: 'select', options: dayOptions(trip, 1), value: String(day) },
+      { name: 'slot', label: 'Meal', type: 'select', options: slotOptions(), value: slot },
+    ],
+    onSubmit: (v) => ({ day: Number(v.day), slot: v.slot }),
+  });
+}
+
+/** Trip members first, then everyone else (who joins the trip when picked). */
+const people = (trip) => [
+  ...trip.member_ids.filter((id) => store.maps.users.has(id)).map((id) => ({ value: id, label: store.name('users', id) })),
+  ...store.users.filter((u) => !trip.member_ids.includes(u.id)).map((u) => ({ value: u.id, label: `${u.display_name} (joins the trip)` })),
+];
+
+/** Choose a library meal or name a new one for a day slot. Resolves the request body or null. */
+export function chooseMeal(trip, day, slot) {
+  const options = store.meals.map((m) => ({ value: m.id, label: `${m.display_name}${m.ingredients.length ? ` (${m.ingredients.length} ingredients)` : ''}` }));
+  const slotLabel = MEAL_SLOTS.find((s) => s.key === slot)?.label ?? slot;
+  return formModal({
+    title: `${slotLabel}, ${mealDayLabel(trip, day)}`,
+    submitLabel: 'Add meal',
+    fields: [
+      ...(options.length
+        ? [{ name: 'meal_id', label: 'From the library', type: 'select', options: [{ value: '', label: '—' }, ...options], help: 'Its ingredients come along.' }]
+        : []),
+      { name: 'new_name', label: options.length ? '…or a new meal' : 'New meal', placeholder: 'e.g. Chili', help: 'Saved to the library so you can reuse it.' },
+      {
+        name: 'owner_id',
+        label: 'Owner',
+        type: 'select',
+        options: [{ value: '', label: '— nobody yet —' }, ...people(trip)],
+        value: store.currentUserId ?? '',
+        help: 'Who is in charge of this meal. They can take on its unclaimed ingredients in one tap.',
+      },
+    ],
+    onSubmit: (v) => {
+      const owner_id = v.owner_id || null;
+      if (v.meal_id) return { meal_id: v.meal_id, day, slot, owner_id };
+      if (v.new_name?.trim()) return { new_name: v.new_name.trim(), day, slot, owner_id };
+      toast('Pick a meal or type a name.', 'warning');
+      throw new Error('no meal');
+    },
   });
 }
 

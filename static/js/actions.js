@@ -11,6 +11,7 @@ export const TYPES = {
   category: { label: 'Category', path: 'categories', map: 'categories', edit: modals.editCategory },
   supply: { label: 'Supply', path: 'supplies', map: 'supplies', edit: modals.editSupply },
   set: { label: 'Standard set', path: 'standard-sets', map: 'sets', edit: modals.editSet },
+  meal: { label: 'Meal', path: 'meals', map: 'meals', edit: modals.editMeal },
 };
 
 const get = (type, id) => store.maps[TYPES[type].map].get(id);
@@ -43,6 +44,7 @@ const REMOVE_MESSAGES = {
   category: (n) => `Delete the category “${n}”? Its supplies move to Uncategorized in the library, trips and sets.`,
   supply: (n) => `Delete the supply “${n}”? If a trip or set still uses it, it is archived instead.`,
   set: (n) => `Delete the standard set “${n}”? Trips it was applied to are not changed.`,
+  meal: (n) => `Delete the meal “${n}” from the library? Trips that use it keep their copy.`,
 };
 
 export async function removeEntity(type, id) {
@@ -56,8 +58,11 @@ export async function removeEntity(type, id) {
   await store.loadAll();
 }
 
-/** Put a library object onto the open trip. `categoryId` targets a specific card for supplies. */
-export async function addToTrip(type, id, { categoryId, beforeId } = {}) {
+/**
+ * Put a library object onto the open trip. `categoryId` targets a specific card for
+ * supplies; `day` and `slot` a meal slot for meals (asked for when not given).
+ */
+export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = {}) {
   if (type === 'trip') return store.openTrip(id);
   const trip = requireTrip();
   if (!trip) return;
@@ -70,13 +75,25 @@ export async function addToTrip(type, id, { categoryId, beforeId } = {}) {
     case 'category':
       updated = await api.post(`${base}/categories`, { category_id: id });
       break;
-    case 'supply':
+    case 'supply': {
+      const before = new Set(trip.items.filter((i) => i.supply_id === id).map((i) => i.id));
       updated = await api.post(`${base}/items`, { supply_id: id, category_id: categoryId ?? null, before_id: beforeId ?? null });
+      // Adding a supply that's already on the card raises its count instead of adding a row.
+      const again = updated.items.find((i) => i.supply_id === id && before.has(i.id) && !i.per_person && i.count !== trip.items.find((o) => o.id === i.id).count);
+      if (again) toast(`${store.name('supplies', id)}: now ${again.count} needed.`, 'success');
       break;
+    }
     case 'set':
       updated = await api.post(`${base}/apply-set/${id}`);
       toast(`Applied “${store.name('sets', id)}”.`, 'success');
       break;
+    case 'meal': {
+      const where = slot ? { day, slot } : await modals.pickMealSlot(trip, store.name('meals', id));
+      if (!where) return;
+      updated = await api.post(`${base}/meals`, { meal_id: id, owner_id: store.currentUserId ?? null, ...where });
+      toast(`Added “${store.name('meals', id)}” to the meal plan.`, 'success');
+      break;
+    }
     default:
       return;
   }

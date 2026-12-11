@@ -6,6 +6,7 @@ write never leaves the in-memory cache half-updated.
 """
 
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel
@@ -16,9 +17,16 @@ from .models import (
     CloneIn,
     Contribution,
     ContributionPatch,
+    Forgotten,
+    ForgottenIn,
     ItemIn,
     ItemMoveIn,
+    IngredientIn,
+    IngredientPatch,
     ItemPatch,
+    Meal,
+    MealIn,
+    MealIngredient,
     SetSupply,
     StandardSet,
     StandardSetIn,
@@ -27,8 +35,13 @@ from .models import (
     SupplyIn,
     Trip,
     TripIn,
+    TripIngredient,
     TripItem,
+    TripMeal,
+    TripMealIn,
+    TripMealPatch,
     User,
+    new_id,
 )
 from .storage import Database, Repository
 
@@ -78,7 +91,12 @@ def delete_user(db: Database, user_id: str) -> None:
     with db.lock:
         _require(db.users, user_id, "User")
         for trip in db.trips.all():
-            if user_id in trip.member_ids or any(i.contribution(user_id) for i in trip.items):
+            if (
+                user_id in trip.member_ids
+                or any(i.contribution(user_id) for i in trip.items)
+                or any(f.by == user_id for f in trip.forgotten)
+                or any(m.owner_id == user_id for m in trip.meals)
+            ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
         db.users.delete(user_id)
 
@@ -87,6 +105,12 @@ def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     trip.member_ids = [m for m in trip.member_ids if m != user_id]
     for item in trip.items:
         item.contributions = [c for c in item.contributions if c.owner_id != user_id]
+    for f in trip.forgotten:
+        if f.by == user_id:
+            f.by = None
+    for meal in trip.meals:
+        if meal.owner_id == user_id:
+            meal.owner_id = None
 
 
 # --- Categories --------------------------------------------------------------
@@ -185,7 +209,9 @@ def update_supply(db: Database, supply_id: str, patch: BaseModel) -> Supply:
 
 
 def supply_in_use(db: Database, supply_id: str) -> bool:
-    return any(i.supply_id == supply_id for t in db.trips.all() for i in t.items) or any(
+    return any(
+        i.supply_id == supply_id for t in db.trips.all() for i in [*t.items, *t.forgotten]
+    ) or any(
         s.supply_id == supply_id for ss in db.standard_sets.all() for s in ss.supplies
     )
 
@@ -388,12 +414,35 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
             )
             for i in source.items
         ]
+        # What was forgotten last time goes on the list this time.
+        have = {i.supply_id for i in items}
+        category_ids = list(source.category_ids)
+        for f in source.forgotten:
+            supply = db.supplies.get(f.supply_id)
+            if supply is None or supply.id in have:
+                continue
+            cid = supply.default_category_id if supply.default_category_id in db.categories else UNCATEGORIZED_ID
+            items.append(TripItem(supply_id=supply.id, category_id=cid, count=supply.default_count, per_person=supply.per_person))
+            have.add(supply.id)
+            if cid not in category_ids:
+                category_ids.append(cid)
         trip = Trip(
             display_name=body.display_name,
             description=source.description,
             member_ids=list(source.member_ids) if body.keep_members else [],
-            category_ids=list(source.category_ids),
+            category_ids=category_ids,
             items=items,
+            meals=[
+                m.model_copy(
+                    update={
+                        "id": new_id(),
+                        "owner_id": m.owner_id if body.keep_members else None,
+                        "ingredients": [TripIngredient(name=x.name, amount=x.amount) for x in m.ingredients],
+                    }
+                )
+                for m in source.meals
+            ],
+            meal_days=source.meal_days,
             template_source_id=source.id,
         )
         return db.trips.save(trip)
@@ -527,6 +576,24 @@ def remove_contribution(db: Database, trip_id: str, item_id: str, user_id: str) 
     return _mutate_trip(db, trip_id, apply)
 
 
+def _add_more(trip: Trip, item: TripItem, added: int, owner_id: str | None, claim: ContributionPatch) -> None:
+    """Adding a supply that is already on the card means "we need `added` more of it".
+
+    The item's count goes up, and an owner's claim grows by the same amount (or starts
+    at it). Per-person items need one per member whatever their count, so for those only
+    the owner's claim is recorded.
+    """
+    if not item.per_person:
+        item.count += added
+    if owner_id:
+        c = item.contribution(owner_id)
+        more = added if not item.per_person else None
+        if c is not None and more:
+            more += c.count
+        _upsert_contribution(trip, item, owner_id, claim.model_copy(update={"count": more}))
+        item.count = max(item.count, item.covered())
+
+
 def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
     """Add a supply to the trip. Unknown names become new library supplies.
 
@@ -560,9 +627,7 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
             _ensure_category(trip, category_id)
             existing = next((i for i in trip.items if i.supply_id == supply.id and i.category_id == category_id), None)
             if existing:
-                if body.owner_id:
-                    _upsert_contribution(trip, existing, body.owner_id, claim)
-                    existing.count = max(existing.count, existing.covered())  # "another one", not a duplicate row
+                _add_more(trip, existing, body.count or supply.default_count, body.owner_id, claim)
                 return
             item = TripItem(
                 supply_id=supply.id,
@@ -636,5 +701,277 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
                 per_person = db.supplies.get(s.supply_id).per_person
                 trip.items.append(TripItem(supply_id=s.supply_id, category_id=cid, count=s.count, per_person=per_person))
                 existing.add((s.supply_id, cid))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+# --- Meals (library) -----------------------------------------------------------
+
+
+def _dedupe(ingredients: list[MealIngredient]) -> list[MealIngredient]:
+    """One line per ingredient name (case-insensitive); the first one wins."""
+    seen: dict[str, MealIngredient] = {}
+    for x in ingredients:
+        seen.setdefault(x.name.casefold(), MealIngredient(name=x.name, amount=x.amount))
+    return list(seen.values())
+
+
+def create_meal(db: Database, body: MealIn) -> Meal:
+    with db.lock:
+        return db.meals.save(
+            Meal(display_name=body.display_name, description=body.description, ingredients=_dedupe(body.ingredients))
+        )
+
+
+def update_meal(db: Database, meal_id: str, patch: BaseModel) -> Meal:
+    with db.lock:
+        meal = _require(db.meals, meal_id, "Meal")
+        changes = {k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None}
+        if getattr(patch, "ingredients", None) is not None:
+            changes["ingredients"] = [x.model_dump() for x in _dedupe(patch.ingredients)]
+        return db.meals.save(Meal.model_validate(meal.model_dump() | changes))
+
+
+def delete_meal(db: Database, meal_id: str) -> None:
+    """Delete a library meal. Trips keep their copies; they just lose the link."""
+    with db.lock:
+        _require(db.meals, meal_id, "Meal")
+
+        def unlink(t: Trip) -> None:
+            for m in t.meals:
+                if m.meal_id == meal_id:
+                    m.meal_id = None
+
+        for trip in db.trips.all():
+            if any(m.meal_id == meal_id for m in trip.meals):
+                _mutate_trip(db, trip.id, unlink)
+        db.meals.delete(meal_id)
+
+
+# --- Meals (trip) ---------------------------------------------------------------
+
+
+def _find_meal(trip: Trip, trip_meal_id: str) -> TripMeal:
+    meal = next((m for m in trip.meals if m.id == trip_meal_id), None)
+    if meal is None:
+        raise NotFound(f"Meal not found on this trip: {trip_meal_id}")
+    return meal
+
+
+def _find_ingredient(meal: TripMeal, ingredient_id: str) -> TripIngredient:
+    found = next((x for x in meal.ingredients if x.id == ingredient_id), None)
+    if found is None:
+        raise NotFound(f"Ingredient not found: {ingredient_id}")
+    return found
+
+
+def add_trip_meal(db: Database, trip_id: str, body: TripMealIn) -> Trip:
+    """Put a meal in a day slot, bringing along a library meal's ingredients.
+
+    A new name reuses the library meal of that name, or creates one.
+    """
+    with db.lock:
+        _require(db.trips, trip_id, "Trip")
+        if body.meal_id:
+            library = _require(db.meals, body.meal_id, "Meal")
+        elif body.new_name and body.new_name.strip():
+            library = _find_by_name(db.meals, body.new_name) or db.meals.save(Meal(display_name=body.new_name))
+        else:
+            raise Invalid("meal_id or new_name is required")
+        if body.owner_id:
+            _require(db.users, body.owner_id, "User")
+
+        def apply(trip: Trip) -> None:
+            trip.meals.append(
+                TripMeal(
+                    display_name=library.display_name,
+                    day=body.day,
+                    slot=body.slot,
+                    meal_id=library.id,
+                    owner_id=body.owner_id,
+                    notes=body.notes,
+                    ingredients=[TripIngredient(name=x.name, amount=x.amount) for x in library.ingredients],
+                )
+            )
+            if body.owner_id:
+                _ensure_member(trip, body.owner_id)
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def update_trip_meal(db: Database, trip_id: str, trip_meal_id: str, patch: TripMealPatch) -> Trip:
+    """Rename, move or annotate a meal, or set its owner (who joins the trip; null clears it)."""
+    with db.lock:
+        changes = {
+            k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None or k == "owner_id"
+        }
+        if changes.get("owner_id"):
+            _require(db.users, changes["owner_id"], "User")
+
+        def apply(trip: Trip) -> None:
+            meal = _find_meal(trip, trip_meal_id)
+            updated = TripMeal.model_validate(meal.model_dump() | changes)
+            trip.meals = [updated if m.id == meal.id else m for m in trip.meals]
+            if updated.owner_id:
+                _ensure_member(trip, updated.owner_id)
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def remove_trip_meal(db: Database, trip_id: str, trip_meal_id: str) -> Trip:
+    """Take a meal off the trip. The library meal is unchanged."""
+
+    def apply(trip: Trip) -> None:
+        _find_meal(trip, trip_meal_id)
+        trip.meals = [m for m in trip.meals if m.id != trip_meal_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def add_ingredient(db: Database, trip_id: str, trip_meal_id: str, body: IngredientIn) -> Trip:
+    """Add an ingredient to a trip meal, and to the library meal it is linked to.
+
+    A name the meal already has (case-insensitive) isn't added twice.
+    """
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        meal = _find_meal(trip, trip_meal_id)
+        key = body.name.casefold()
+        library = db.meals.get(meal.meal_id) if meal.meal_id else None
+        if library and not any(x.name.casefold() == key for x in library.ingredients):
+            entry = MealIngredient(name=body.name, amount=body.amount)
+            db.meals.save(library.model_copy(update={"ingredients": [*library.ingredients, entry]}))
+
+        def apply(trip: Trip) -> None:
+            meal = _find_meal(trip, trip_meal_id)
+            if not any(x.name.casefold() == key for x in meal.ingredients):
+                meal.ingredients.append(TripIngredient(name=body.name, amount=body.amount))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def update_ingredient(db: Database, trip_id: str, trip_meal_id: str, ingredient_id: str, patch: IngredientPatch) -> Trip:
+    """Check or uncheck an ingredient, or change its name or amount (on this trip only)."""
+    changes = {k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None}
+
+    def apply(trip: Trip) -> None:
+        meal = _find_meal(trip, trip_meal_id)
+        current = _find_ingredient(meal, ingredient_id)
+        updated = TripIngredient.model_validate(current.model_dump() | changes)
+        meal.ingredients = [updated if x.id == ingredient_id else x for x in meal.ingredients]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def set_meal_checked(db: Database, trip_id: str, trip_meal_id: str, checked: bool) -> Trip:
+    """Check or uncheck every ingredient of a meal."""
+
+    def apply(trip: Trip) -> None:
+        for x in _find_meal(trip, trip_meal_id).ingredients:
+            x.checked = checked
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def remove_ingredient(db: Database, trip_id: str, trip_meal_id: str, ingredient_id: str) -> Trip:
+    """Remove an ingredient from a trip meal. The library meal keeps it."""
+
+    def apply(trip: Trip) -> None:
+        meal = _find_meal(trip, trip_meal_id)
+        _find_ingredient(meal, ingredient_id)
+        meal.ingredients = [x for x in meal.ingredients if x.id != ingredient_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def save_trip_meal_to_library(db: Database, trip_id: str, trip_meal_id: str) -> Meal:
+    """Make the library meal match this trip meal's name and ingredients.
+
+    Creates the library meal when the trip meal isn't linked to one (or it was deleted).
+    """
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        meal = _find_meal(trip, trip_meal_id)
+        ingredients = [MealIngredient(name=x.name, amount=x.amount) for x in meal.ingredients]
+        library = (db.meals.get(meal.meal_id) if meal.meal_id else None) or Meal(display_name=meal.display_name)
+        library = db.meals.save(
+            library.model_copy(update={"display_name": meal.display_name, "ingredients": ingredients})
+        )
+        if meal.meal_id != library.id:
+
+            def link(t: Trip) -> None:
+                _find_meal(t, trip_meal_id).meal_id = library.id
+
+            _mutate_trip(db, trip_id, link)
+        return library
+
+
+# --- What did I forget? ----------------------------------------------------------
+
+
+def log_forgotten(db: Database, trip_id: str, body: ForgottenIn) -> Trip:
+    """Record a supply someone wished they had on this trip. Logging it twice is a no-op."""
+    with db.lock:
+        _require(db.trips, trip_id, "Trip")
+        if body.by:
+            _require(db.users, body.by, "User")
+        if body.supply_id:
+            supply = _require(db.supplies, body.supply_id, "Supply")
+        elif body.new_name and body.new_name.strip():
+            supply = find_or_create_supply(db, body.new_name, None)
+        else:
+            raise Invalid("supply_id or new_name is required")
+
+        def apply(trip: Trip) -> None:
+            if not any(f.supply_id == supply.id for f in trip.forgotten):
+                trip.forgotten.append(Forgotten(supply_id=supply.id, by=body.by))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def remove_forgotten(db: Database, trip_id: str, entry_id: str) -> Trip:
+    def apply(trip: Trip) -> None:
+        if not any(f.id == entry_id for f in trip.forgotten):
+            raise NotFound(f"Forgotten entry not found: {entry_id}")
+        trip.forgotten = [f for f in trip.forgotten if f.id != entry_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def forgotten_elsewhere(db: Database, trip_id: str) -> dict[str, list[Trip]]:
+    """Supplies forgotten on other trips -> those trips, most recent trip first."""
+    with db.lock:
+        out: dict[str, list[Trip]] = {}
+        for t in db.trips.all():
+            if t.id == trip_id:
+                continue
+            for f in t.forgotten:
+                out.setdefault(f.supply_id, []).append(t)
+        for trips in out.values():
+            trips.sort(key=lambda t: t.start_date or t.end_date or date.min, reverse=True)
+        return out
+
+
+def reminders(db: Database, trip_id: str) -> list[Supply]:
+    """Supplies forgotten on other trips that aren't on this one (and weren't skipped)."""
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        on_trip = {i.supply_id for i in trip.items}
+        out = []
+        for supply_id in forgotten_elsewhere(db, trip_id):
+            supply = db.supplies.get(supply_id)
+            if supply and not supply.archived and supply_id not in on_trip and supply_id not in trip.skipped_reminders:
+                out.append(supply)
+        return sorted(out, key=lambda s: s.display_name.casefold())
+
+
+def skip_reminder(db: Database, trip_id: str, supply_id: str, skipped: bool = True) -> Trip:
+    """Stop (or resume) reminding this trip about a supply forgotten elsewhere."""
+    with db.lock:
+        _require(db.supplies, supply_id, "Supply")
+
+        def apply(trip: Trip) -> None:
+            rest = [s for s in trip.skipped_reminders if s != supply_id]
+            trip.skipped_reminders = [*rest, supply_id] if skipped else rest
 
         return _mutate_trip(db, trip_id, apply)
