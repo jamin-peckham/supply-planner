@@ -287,6 +287,17 @@ body {
   height: 0.6rem;
 }
 
+.board-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.board-filters .filter-clear {
+  padding-inline: 0.25rem;
+}
+
 .members {
   display: flex;
   flex-wrap: wrap;

@@ -38,7 +38,8 @@ A collaborative trip supply planner. Build a **library** of reusable building bl
   - **One-per-person items** show an empty dashed slot for every member who hasn't claimed theirs. Tap a slot to claim it. New members get a slot automatically.
   - **Edit** (double-click or right-click) lists everyone bringing the item, with counts, status and packed, and switches between a fixed count and one per person.
   - Items are fully packed (struck through) once enough people have claimed them and every claim is packed.
-- **Mine filter:** shows only what you're bringing plus your empty slots, as a personal packing list. In this view the bulk bar's Packed/Owned/Needed only touch your share.
+- **Filters stack:** the trip header has **Mine** plus one toggle per state: **Unclaimed** (not enough people have claimed it), **To get**, **Have** and **Packed**. Turn on any mix. States combine with *or* (To get + Have shows both), and Mine narrows them to your own share, so Mine + To get is your shopping list and Mine + Have is what you still have to pack. **Clear** shows everything again. Filters are remembered per browser.
+  - **Mine** shows only what you're bringing plus your empty slots, as a personal packing list. In this view the bulk bar's Packed/Owned/Needed only touch your share.
 - **Selecting items:** tick items (or click a row; shift-click selects a range; a card's checkbox selects all its items). A bar then applies **Packed**, **Unpacked**, **Owned**, **Needed**, **Assign to…** (adds that person as a contributor) or **Remove** to every selected item. Dragging a selected item moves the whole selection. **Esc** clears it.
 - **Identity:** pick yourself in **I am** (remembered per browser). There are no passwords; this is meant for a trusted network.
 - **Live updates:** browsers poll every 3 seconds, so changes from other people show up automatically.
