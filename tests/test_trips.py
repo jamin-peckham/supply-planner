@@ -277,3 +277,37 @@ def test_adopt_defaults_from_card(client, make):
     updated = client.post(f"/api/trips/{t['id']}/categories/{c2['id']}/adopt-defaults").json()
     assert [s["display_name"] for s in updated] == ["Stove"]  # Tent already defaulted to B
     assert client.get(f"/api/supplies/{stove['id']}").json()["default_category_id"] == c2["id"]
+
+
+def test_revision_reports_what_changed(client, make):
+    """Per-kind and per-trip revisions let browsers refetch only what changed."""
+    a, b = make.trip("A"), make.trip("B")
+    before = client.get("/api/revision").json()
+    assert set(before["kinds"]) == {"users", "categories", "supplies", "standard_sets", "trips"}
+    assert set(before["trips"]) == {a["id"], b["id"]}
+
+    client.patch(f"/api/trips/{a['id']}", json={"display_name": "A2"})
+    after = client.get("/api/revision").json()
+    assert after["revision"] > before["revision"]
+    assert after["kinds"]["trips"] > before["kinds"]["trips"]
+    assert after["trips"][a["id"]] > before["trips"][a["id"]]
+    assert after["trips"][b["id"]] == before["trips"][b["id"]]
+    for kind in ("users", "categories", "supplies", "standard_sets"):
+        assert after["kinds"][kind] == before["kinds"][kind]
+
+    make.user("Bob")
+    later = client.get("/api/revision").json()
+    assert later["kinds"]["users"] > after["kinds"]["users"]
+    assert later["kinds"]["trips"] == after["kinds"]["trips"]
+
+    client.delete(f"/api/trips/{b['id']}")
+    gone = client.get("/api/revision").json()
+    assert b["id"] not in gone["trips"]
+    assert gone["kinds"]["trips"] > later["kinds"]["trips"]
+
+
+def test_unchanged_trip_edit_keeps_revision(client, make):
+    t = make.trip("A")
+    before = client.get("/api/revision").json()
+    client.patch(f"/api/trips/{t['id']}", json={})
+    assert client.get("/api/revision").json() == before

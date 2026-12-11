@@ -1,10 +1,23 @@
 // Client-side state: the library cache, the open trip and the current user.
-// Polls /api/revision and refetches when anything changed on the server.
+// Polls /api/revision and refetches only the collections and trips that changed.
 import { api } from './api.js';
 import { storage } from './ui.js';
 
 export const UNCATEGORIZED_ID = '00000000-0000-0000-0000-000000000001';
-const POLL_MS = 3000;
+const POLL_MS = 3000; // while someone is using the page
+const IDLE_POLL_MS = 15000; // after IDLE_AFTER_MS without input
+const IDLE_AFTER_MS = 2 * 60 * 1000;
+const MAX_BACKOFF_MS = 60000; // while the server is unreachable
+const TRIP_FETCH_LIMIT = 5; // more changed trips than this: refetch the list in one go
+
+// Collections synced as a whole: revision kind -> API path. Trips sync per trip.
+const COLLECTIONS = {
+  users: '/users',
+  categories: '/categories',
+  supplies: '/supplies?include_archived=true',
+  standard_sets: '/standard-sets',
+};
+const STORE_KEY = { users: 'users', categories: 'categories', supplies: 'supplies', standard_sets: 'sets', trips: 'trips' };
 
 const byId = (list) => new Map(list.map((o) => [o.id, o]));
 
@@ -18,6 +31,7 @@ export const store = {
   trip: null,
   currentUserId: storage.get('currentUserId'),
   revision: null,
+  revisions: null, // last /api/revision response the cache matches
   // Re-renders are deferred while the user is mid-interaction (drag, modal, menu).
   busy: 0,
   _pendingRender: false,
@@ -49,22 +63,72 @@ export const store = {
     return this.maps[kind].get(id)?.display_name ?? '(deleted)';
   },
 
-  async loadAll() {
-    const [rev, users, categories, supplies, sets, trips] = await Promise.all([
-      api.get('/revision'),
-      api.get('/users'),
-      api.get('/categories'),
-      api.get('/supplies?include_archived=true'),
-      api.get('/standard-sets'),
-      api.get('/trips'),
-    ]);
-    Object.assign(this, { users, categories, supplies, sets, trips, revision: rev.revision });
+  // Brings the cache up to date with the server. The first call fetches everything;
+  // later calls ask /api/revision what changed and refetch only those collections
+  // and trips. Calls never overlap: one made while a sync runs waits for it, then syncs.
+  loadAll({ quiet = false } = {}) {
+    const run = () => this._sync(quiet);
+    this._syncing = (this._syncing ?? Promise.resolve()).then(run, run);
+    return this._syncing;
+  },
+
+  async _sync(quiet) {
+    const get = (path) => api.get(path, { quiet });
+    // Read revisions before data, so a change racing with the fetch is seen next time.
+    const rev = await get('/revision');
+    const old = this.revisions;
+    if (old && rev.revision === old.revision) return;
+    const stale = (kind) => !old || rev.kinds[kind] !== old.kinds[kind];
+
+    const fetches = {};
+    for (const [kind, path] of Object.entries(COLLECTIONS)) {
+      if (stale(kind)) fetches[kind] = get(path);
+    }
+    let tripUpdates = null;
+    if (stale('trips')) {
+      const changed = Object.keys(rev.trips).filter((id) => !old || old.trips[id] !== rev.trips[id]);
+      if (!old || changed.length > TRIP_FETCH_LIMIT) {
+        fetches.trips = get('/trips');
+      } else {
+        const one = (id) =>
+          api.get(`/trips/${id}`, { quiet: true }).then(
+            (t) => [id, t],
+            () => [id, null],
+          );
+        tripUpdates = Promise.all(changed.map(one));
+      }
+    }
+    const keys = Object.keys(fetches);
+    const values = await Promise.all(Object.values(fetches));
+    keys.forEach((kind, i) => {
+      this[STORE_KEY[kind]] = values[i];
+    });
+
+    if (tripUpdates) {
+      const byIdNow = new Map(this.trips.filter((t) => t.id in rev.trips).map((t) => [t.id, t]));
+      for (const [id, t] of await tripUpdates) {
+        if (!t) {
+          // Not fetched (deleted meanwhile, or the request failed): check it again next time.
+          rev.trips[id] = -1;
+          rev.revision = rev.kinds.trips = -1;
+        } else if (!(byIdNow.get(id)?.version > t.version)) {
+          // Skip if a local edit already put a newer copy in place while this was in flight.
+          byIdNow.set(id, t);
+        }
+      }
+      this.trips = [...byIdNow.values()].sort((a, b) =>
+        a.display_name.localeCompare(b.display_name, undefined, { sensitivity: 'base' }),
+      );
+    }
+
+    this.revisions = rev;
+    this.revision = rev.revision;
     this.maps = {
-      users: byId(users),
-      categories: byId(categories),
-      supplies: byId(supplies),
-      sets: byId(sets),
-      trips: byId(trips),
+      users: byId(this.users),
+      categories: byId(this.categories),
+      supplies: byId(this.supplies),
+      sets: byId(this.sets),
+      trips: byId(this.trips),
     };
     if (this.currentUserId && !this.maps.users.has(this.currentUserId)) this.setCurrentUser(null, false);
     if (this.trip) this.trip = this.maps.trips.get(this.trip.id) ?? null;
@@ -96,22 +160,61 @@ export const store = {
     if (notify) this.emit();
   },
 
+  // --- Polling ---------------------------------------------------------------------
+  // One request every few seconds while someone is using the page, slower when idle,
+  // none while the tab is hidden, and backing off while the server is unreachable.
+
   async poll() {
-    try {
-      const { revision } = await fetch('/api/revision').then((r) => r.json());
-      if (revision !== this.revision) await this.loadAll();
-    } catch {
-      /* server unreachable; try again next tick */
+    clearTimeout(this._pollTimer);
+    this._pollTimer = null;
+    if (document.hidden) return; // visibilitychange restarts polling
+    if (!this._polling) {
+      this._polling = true;
+      try {
+        await this.loadAll({ quiet: true });
+        this._failures = 0;
+      } catch {
+        this._failures = (this._failures ?? 0) + 1;
+      } finally {
+        this._polling = false;
+        this._lastPoll = Date.now();
+      }
     }
+    this._schedule();
+  },
+
+  _schedule() {
+    clearTimeout(this._pollTimer);
+    if (document.hidden) return;
+    const idle = Date.now() - this._lastActivity > IDLE_AFTER_MS;
+    let delay = idle ? IDLE_POLL_MS : POLL_MS;
+    if (this._failures) delay = Math.min(POLL_MS * 2 ** this._failures, MAX_BACKOFF_MS);
+    this._pollTimer = setTimeout(() => this.poll(), delay);
   },
 
   startPolling() {
-    setInterval(() => {
-      if (!document.hidden) this.poll();
-    }, POLL_MS);
+    this._lastActivity = Date.now();
+    this._lastPoll = Date.now();
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this.poll();
+      if (document.hidden) clearTimeout(this._pollTimer);
+      else this.poll();
     });
+    // Coming back from idle: catch up right away instead of waiting out the slow interval.
+    const onActivity = () => {
+      const wasIdle = Date.now() - this._lastActivity > IDLE_AFTER_MS;
+      this._lastActivity = Date.now();
+      if (wasIdle && !this._failures && Date.now() - this._lastPoll > POLL_MS) this.poll();
+      else if (wasIdle) this._schedule();
+    };
+    for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+      window.addEventListener(type, onActivity, { passive: true, capture: true });
+    }
+    window.addEventListener('focus', () => this.poll());
+    window.addEventListener('online', () => {
+      this._failures = 0;
+      this.poll();
+    });
+    this._schedule();
   },
 };
 

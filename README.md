@@ -40,7 +40,7 @@ A collaborative trip supply planner. Build a **library** of reusable building bl
 - **Mine filter:** shows only what you're bringing plus your empty slots, as a personal packing list. In this view the bulk bar's Packed/Owned/Needed only touch your share.
 - **Selecting items:** tick items (or click a row; shift-click selects a range; a card's checkbox selects all its items). A bar then applies **Packed**, **Unpacked**, **Owned**, **Needed**, **Assign to…** (adds that person as a contributor) or **Remove** to every selected item. Dragging a selected item moves the whole selection. **Esc** clears it.
 - **Identity:** pick yourself in **I am** (remembered per browser). There are no passwords; this is meant for a trusted network.
-- **Live updates:** browsers poll every 3 seconds, so changes from other people show up automatically.
+- **Live updates:** changes from other people show up automatically. Browsers check every 3 seconds while you're using the page (every 15 seconds after 2 idle minutes, not at all while the tab is hidden) and refetch only the lists and trips that changed.
 
 ## AI access (MCP)
 
