@@ -15,16 +15,50 @@ import { esc, initials, storage, toast } from './ui.js';
 const me = () => store.currentUserId;
 const mine = (item) => (me() ? contributionOf(item, me()) : null);
 
-const FILTERS = {
-  all: { label: 'All', test: () => true },
-  // Short on claims, or someone still has to get theirs.
-  needed: { label: 'Needed', test: (i) => isShort(store.trip, i) || i.contributions.some((c) => c.status === 'needed') },
-  // What I'm bringing, plus my empty slot on per-person items.
-  mine: { label: 'Mine', test: (i) => !!mine(i) || openSlots(store.trip, i).includes(me()) },
-  unpacked: { label: 'Unpacked', test: (i) => !isPacked(store.trip, i) },
+// Filters stack: "Mine" narrows to my share, and the lifecycle states narrow by where
+// things stand. Ticked states combine with OR (show "to get" or "have"), and the two
+// groups with AND (my things that I still have to get).
+const claimState = (c) => (c.packed ? 'packed' : c.status); // needed | owned | packed
+const STATES = {
+  short: { label: 'Unclaimed', title: 'Not enough people have claimed it yet' },
+  needed: { label: 'To get', title: 'Someone still has to get it' },
+  owned: { label: 'Have', title: 'Someone has it but hasn\'t packed it' },
+  packed: { label: 'Packed', title: 'Someone has packed theirs' },
 };
-let filter = storage.get('boardFilter', 'all');
-if (!FILTERS[filter]) filter = 'all';
+
+/** The lifecycle states an item is in: everyone's claims, or just mine in the Mine view. */
+function itemStates(trip, item, onlyMine) {
+  if (onlyMine) {
+    const c = mine(item);
+    return c ? [claimState(c)] : openSlots(trip, item).includes(me()) ? ['short'] : [];
+  }
+  const states = new Set(item.contributions.map(claimState));
+  if (isShort(trip, item)) states.add('short');
+  return [...states];
+}
+
+// Short on claims, or someone still has to get theirs (the header's "needed" count).
+const isNeeded = (trip, i) => isShort(trip, i) || i.contributions.some((c) => c.status === 'needed');
+
+/** Saved filter: { mine, states }. Converts the pre-stacking single choice. */
+function loadFilter() {
+  const saved = storage.get('boardFilters');
+  if (saved && typeof saved === 'object') {
+    return { mine: !!saved.mine, states: (saved.states || []).filter((k) => STATES[k]) };
+  }
+  const legacy = { mine: { mine: true }, needed: { states: ['short', 'needed'] }, unpacked: { states: ['short', 'needed', 'owned'] } };
+  return { mine: false, states: [], ...legacy[storage.get('boardFilter')] };
+}
+const filter = loadFilter();
+const saveFilter = () => storage.set('boardFilters', filter);
+const filtering = () => filter.mine || filter.states.length > 0;
+
+function matchesFilter(trip, item) {
+  const onlyMine = filter.mine && !!me();
+  const states = itemStates(trip, item, onlyMine);
+  if (onlyMine && !states.length) return false; // not mine at all
+  return !filter.states.length || states.some((s) => filter.states.includes(s));
+}
 
 const board = () => document.getElementById('board');
 const findItem = (id) => store.trip?.items.find((i) => i.id === id);
@@ -64,7 +98,7 @@ function emptyState() {
 function headerHtml(trip) {
   const total = trip.items.length;
   const packed = trip.items.filter((i) => isPacked(trip, i)).length;
-  const needed = trip.items.filter(FILTERS.needed.test).length;
+  const needed = trip.items.filter((i) => isNeeded(trip, i)).length;
   const pct = total ? Math.round((packed / total) * 100) : 0;
   const me = store.currentUserId;
   const dates = [trip.start_date, trip.end_date].filter(Boolean).join(' → ');
@@ -96,13 +130,26 @@ function headerHtml(trip) {
       </div>
       <span class="small text-nowrap"><strong>${packed}</strong>/${total} packed</span>
       <span class="badge text-bg-warning-subtle border border-warning-subtle text-warning-emphasis">${needed} needed</span>
-      <div class="btn-group btn-group-sm" role="group" aria-label="Filter items">
-        ${Object.entries(FILTERS)
-          .map(([k, f]) => `<button type="button" class="btn btn-outline-secondary${k === filter ? ' active' : ''}" data-act="filter" data-filter="${k}">${f.label}</button>`)
-          .join('')}
-      </div>
+      ${filterBarHtml()}
     </div>
   </header>`;
+}
+
+function filterBarHtml() {
+  const toggle = (on, attrs, label, title) =>
+    `<button type="button" class="btn btn-outline-secondary${on ? ' active' : ''}" aria-pressed="${on}" ${attrs} title="${esc(title)}">${label}</button>`;
+  const mineBtn = toggle(filter.mine, 'data-act="filter-mine"', '<i class="bi bi-person"></i> Mine', me() ? 'Only what you\'re bringing' : 'Pick yourself in "I am" first');
+  const states = Object.entries(STATES)
+    .map(([k, s]) => toggle(filter.states.includes(k), `data-act="filter-state" data-state="${k}"`, s.label, s.title))
+    .join('');
+  const clear = filtering()
+    ? '<button type="button" class="btn btn-sm btn-link filter-clear" data-act="filter-clear" title="Show everything">Clear</button>'
+    : '';
+  return `<div class="board-filters" role="group" aria-label="Filter items">
+      <div class="btn-group btn-group-sm">${mineBtn}</div>
+      <div class="btn-group btn-group-sm" role="group" aria-label="Filter by state">${states}</div>
+      ${clear}
+    </div>`;
 }
 
 // More chips than this collapse into a "+N" chip that opens the editor.
@@ -172,7 +219,7 @@ function itemHtml(trip, item) {
 
 function cardHtml(trip, categoryId) {
   const all = trip.items.filter((i) => i.category_id === categoryId);
-  const shown = all.filter(FILTERS[filter].test);
+  const shown = all.filter((i) => matchesFilter(trip, i));
   const packed = all.filter((i) => isPacked(trip, i)).length;
   const allPacked = all.length > 0 && packed === all.length;
   const name = store.name('categories', categoryId);
@@ -249,7 +296,7 @@ function selectedItems() {
 }
 
 // In the Mine view, pack/owned/needed apply to my share only; elsewhere to everyone's.
-const mineOnly = () => filter === 'mine' && !!me();
+const mineOnly = () => filter.mine && !!me();
 const scopedClaims = (items) => items.flatMap((i) => (mineOnly() ? [mine(i)].filter(Boolean) : i.contributions));
 
 function bulkBarHtml(items) {
@@ -663,9 +710,19 @@ export function initBoard() {
         return editTrip(store.trip).then((t) => t && store.setTrip(t));
       case 'trip-menu':
         return tripMenu(el);
-      case 'filter':
-        filter = el.dataset.filter;
-        storage.set('boardFilter', filter);
+      case 'filter-mine':
+        filter.mine = !filter.mine;
+        saveFilter();
+        return renderBoard();
+      case 'filter-state': {
+        const k = el.dataset.state;
+        filter.states = filter.states.includes(k) ? filter.states.filter((x) => x !== k) : [...filter.states, k];
+        saveFilter();
+        return renderBoard();
+      }
+      case 'filter-clear':
+        Object.assign(filter, { mine: false, states: [] });
+        saveFilter();
         return renderBoard();
       case 'join':
         return addToTrip('user', store.currentUserId);
