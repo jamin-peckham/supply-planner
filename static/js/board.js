@@ -12,6 +12,7 @@ import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, o
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, target } from './store.js';
+import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
 import { esc, initials, storage, toast } from './ui.js';
 
 const me = () => store.currentUserId;
@@ -127,6 +128,7 @@ function headerHtml(trip) {
         <h1 class="h3 mb-0 trip-title">${esc(trip.display_name)}</h1>
         ${dates || trip.description ? `<div class="text-body-secondary small">${esc(dates)}${dates && trip.description ? ' · ' : ''}${esc(trip.description)}</div>` : ''}
       </div>
+      ${helpToggleHtml()}
       <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit-trip" title="Edit trip"><i class="bi bi-pencil"></i></button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-act="trip-menu" title="More" aria-label="More trip actions"><i class="bi bi-three-dots"></i></button>
     </div>
@@ -141,6 +143,7 @@ function headerHtml(trip) {
       ${view === 'meals' ? '' : toggleButtonHtml(trip)}
       ${filterBarHtml()}
     </div>
+    ${helpHtml()}
   </header>`;
 }
 
@@ -526,6 +529,15 @@ export function renderBoard() {
 
 // --- Interaction ---------------------------------------------------------------
 
+/** Turn the help page, keeping focus on the arrow that was used (the board re-renders). */
+function turnHelp(step, navEl) {
+  if (document.querySelectorAll('.trip-help .help-nav:not([disabled])').length === 0) return;
+  turnHelpPage(step);
+  renderBoard();
+  const dir = navEl?.classList.contains('help-prev') ? 'prev' : navEl ? 'next' : null;
+  if (dir) board().querySelector(`.help-${dir}`)?.focus();
+}
+
 async function removeCategory(categoryId) {
   const count = store.trip.items.filter((i) => i.category_id === categoryId).length;
   const name = store.name('categories', categoryId);
@@ -767,6 +779,12 @@ export function initBoard() {
         Object.assign(filter, { mine: false, states: [] });
         saveFilter();
         return renderBoard();
+      case 'help-toggle':
+        toggleHelp();
+        renderBoard();
+        return root.querySelector('[data-act="help-toggle"]')?.focus();
+      case 'help-page':
+        return turnHelp(Number(el.dataset.step), el);
       case 'join':
         return addToTrip('user', store.currentUserId);
       case 'remove-member':
@@ -814,6 +832,12 @@ export function initBoard() {
     if (e.key === 'Enter' && e.target.matches('.add-card')) {
       if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
       else addCategoryPrompt();
+    }
+    // Left/right arrows page through help while focus is inside it.
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (step && e.target.closest('.trip-help') && !e.target.closest('input, textarea, select')) {
+      e.preventDefault();
+      turnHelp(step, e.target.closest('.help-nav'));
     }
   });
   document.addEventListener('keydown', (e) => {

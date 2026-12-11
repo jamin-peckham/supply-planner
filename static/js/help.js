@@ -1,0 +1,63 @@
+// Help panel inside the trip header: collapsed by default, opened with the ? button.
+// Pages sit between full-height previous/next arrows. To add a page, append an entry to
+// PAGES: { title, html }. Open/closed and the current page last for the browser session.
+import { esc, session } from './ui.js';
+
+// A non-interactive copy of a board chip, so the legend matches the real colors.
+const chip = (cls, text = 'A', extra = '') => `<span class="chip ${cls} is-sample" aria-hidden="true">${text}${extra}</span>`;
+
+const PAGES = [
+  {
+    title: 'Item states',
+    html: `<ol class="help-states">
+        <li><span class="help-swatch"><span class="item-count is-short" aria-hidden="true">0/1</span>${chip('chip-slot')}</span>
+          <span><strong>Unclaimed</strong><br>nobody's bringing it</span></li>
+        <li><span class="help-swatch">${chip('chip-needed')}</span>
+          <span><strong>To get</strong><br>claimed, not got yet</span></li>
+        <li><span class="help-swatch">${chip('chip-owned')}</span>
+          <span><strong>Have</strong><br>got it, not packed</span></li>
+        <li><span class="help-swatch">${chip('chip-packed', 'A', '<i class="bi bi-check-lg"></i>')}</span>
+          <span><strong>Packed</strong><br>all packed = crossed out</span></li>
+      </ol>
+      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you.</p>`,
+  },
+];
+
+let open = session.get('helpOpen', false) === true;
+let page = Math.min(Math.max(0, Number(session.get('helpPage', 0)) || 0), PAGES.length - 1);
+
+export const helpOpen = () => open;
+
+export function toggleHelp() {
+  open = !open;
+  session.set('helpOpen', open);
+}
+
+/** Step to the previous (-1) or next (+1) page, wrapping around at either end. */
+export function turnHelpPage(step) {
+  page = (page + step + PAGES.length) % PAGES.length;
+  session.set('helpPage', page);
+}
+
+export function helpToggleHtml() {
+  return `<button type="button" class="btn btn-sm btn-outline-secondary${open ? ' active' : ''}" data-act="help-toggle"
+    aria-expanded="${open}" aria-controls="tripHelp" title="${open ? 'Hide help' : 'Help'}" aria-label="${open ? 'Hide help' : 'Show help'}"><i class="bi bi-question-lg"></i></button>`;
+}
+
+export function helpHtml() {
+  const p = PAGES[page];
+  const n = PAGES.length;
+  const one = n < 2 ? ' disabled' : '';
+  const label = (i) => `${PAGES[(i + n) % n].title} (page ${((i + n) % n) + 1} of ${n})`;
+  const arrow = (dir, icon, text, i) =>
+    `<button type="button" class="help-nav help-${dir}" data-act="help-page" data-step="${dir === 'prev' ? -1 : 1}"${one}
+      aria-label="${esc(`${text} help page: ${label(i)}`)}" title="${esc(text)}"><i class="bi ${icon}"></i></button>`;
+  return `<section class="trip-help" id="tripHelp" aria-roledescription="carousel" aria-label="Help"${open ? '' : ' hidden'}>
+    ${arrow('prev', 'bi-chevron-left', 'Previous', page - 1)}
+    <div class="help-page" role="group" aria-roledescription="slide" aria-label="${esc(label(page))}" aria-live="polite">
+      <h2 class="help-title">${esc(p.title)}${n > 1 ? ` <span class="help-count">${page + 1}/${n}</span>` : ''}</h2>
+      ${p.html}
+    </div>
+    ${arrow('next', 'bi-chevron-right', 'Next', page + 1)}
+  </section>`;
+}
