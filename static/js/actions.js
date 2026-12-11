@@ -85,7 +85,7 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
     case 'meal': {
       const where = slot ? { day, slot } : await modals.pickMealSlot(trip, store.name('meals', id));
       if (!where) return;
-      updated = await api.post(`${base}/meals`, { meal_id: id, ...where });
+      updated = await api.post(`${base}/meals`, { meal_id: id, owner_id: store.currentUserId ?? null, ...where });
       toast(`Added “${store.name('meals', id)}” to the meal plan.`, 'success');
       break;
     }

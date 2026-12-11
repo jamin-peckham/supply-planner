@@ -243,27 +243,19 @@ export function editSet(set = null) {
   });
 }
 
-/** Ingredient rows: a supply name (existing or new) and how many. */
+/** Ingredient rows: a name and an optional amount ("2 lb", "1 can"). */
 function ingredientsField(initial) {
-  const listId = `ingredientOptions${++seq}`;
-  const options = store.supplies
-    .filter((s) => !s.archived)
-    .map((s) => `<option value="${esc(s.display_name)}"></option>`)
-    .join('');
   const row = (r = {}) => `<div class="set-row ingredient-row d-flex gap-2 mb-2">
-      <input class="form-control form-control-sm" list="${listId}" data-k="name" value="${esc(r.supply_id ? store.name('supplies', r.supply_id) : '')}"
-        placeholder="Ingredient, e.g. Eggs" aria-label="Ingredient">
-      <input class="form-control form-control-sm set-count" type="number" min="1" value="${r.count ?? 1}" data-k="count" aria-label="How many">
+      <input class="form-control form-control-sm" data-k="name" value="${esc(r.name ?? '')}" placeholder="Ingredient, e.g. Eggs" aria-label="Ingredient">
+      <input class="form-control form-control-sm ingredient-amount-input" data-k="amount" value="${esc(r.amount ?? '')}" placeholder="Amount" aria-label="Amount">
       <button type="button" class="btn btn-sm btn-outline-danger" data-remove-row aria-label="Remove ingredient"><i class="bi bi-x-lg"></i></button>
     </div>`;
   return {
     name: 'ingredients',
     label: 'Ingredients',
     type: 'custom',
-    render: () => `<datalist id="${listId}">${options}</datalist>
-      <div class="set-rows">${initial.map(row).join('')}</div>
-      <button type="button" class="btn btn-sm btn-outline-primary" data-add-row><i class="bi bi-plus-lg"></i> Add ingredient</button>
-      <div class="form-text">New names become supplies in the Ingredients category.</div>`,
+    render: () => `<div class="set-rows">${initial.map(row).join('')}</div>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-add-row><i class="bi bi-plus-lg"></i> Add ingredient</button>`,
     mount(el) {
       el.addEventListener('click', (e) => {
         if (e.target.closest('[data-add-row]')) {
@@ -275,13 +267,8 @@ function ingredientsField(initial) {
     },
     read: (el) =>
       [...el.querySelectorAll('.ingredient-row')]
-        .map((r) => {
-          const name = r.querySelector('[data-k=name]').value.trim();
-          const count = Math.max(1, Number(r.querySelector('[data-k=count]').value) || 1);
-          const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
-          return name ? (match ? { supply_id: match.id, count } : { new_name: name, count }) : null;
-        })
-        .filter(Boolean),
+        .map((r) => ({ name: r.querySelector('[data-k=name]').value.trim(), amount: r.querySelector('[data-k=amount]').value.trim() }))
+        .filter((x) => x.name),
   };
 }
 
@@ -461,8 +448,7 @@ export function editItem(trip, item) {
         value: item.per_person,
       },
       contributionsField(trip, item.contributions),
-      // An ingredient belongs to its meal, not a category card.
-      ...(item.meal_id ? [] : [{ name: 'category_id', label: 'Category', type: 'select', options: categoryOptions(), value: item.category_id }]),
+      { name: 'category_id', label: 'Category', type: 'select', options: categoryOptions(), value: item.category_id },
       { name: 'notes', label: 'Notes', type: 'textarea', value: item.notes ?? '' },
     ],
     onSubmit: (v) => api.patch(`/trips/${trip.id}/items/${item.id}`, v),

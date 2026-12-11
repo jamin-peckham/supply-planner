@@ -74,12 +74,18 @@ class StandardSet(Entity):
 
 
 class MealIngredient(BaseModel):
-    supply_id: str
-    count: int = Field(default=1, ge=1)
+    """One line of a meal's shopping checklist, e.g. "Eggs" / "6"."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    amount: str = ""
+
+    _clean = field_validator("name")(_clean_name)
 
 
 class Meal(Entity):
-    """A reusable meal: a name and the supplies (ingredients) it takes."""
+    """A reusable meal: a name and its ingredient checklist."""
 
     description: str = ""
     ingredients: list[MealIngredient] = Field(default_factory=list)
@@ -116,9 +122,6 @@ class TripItem(BaseModel):
     per_person: bool = False
     contributions: list[Contribution] = Field(default_factory=list)
     notes: str = ""
-    # Set for a meal's ingredient: the item belongs to that TripMeal instead of a
-    # category card. category_id then only records the supply's default category.
-    meal_id: str | None = None
 
     def contribution(self, owner_id: str) -> Contribution | None:
         return next((c for c in self.contributions if c.owner_id == owner_id), None)
@@ -137,15 +140,23 @@ class TripItem(BaseModel):
         )
 
 
+class TripIngredient(MealIngredient):
+    """An ingredient on a trip meal: a plain checklist entry, checked once it's taken care of."""
+
+    id: str = Field(default_factory=new_id)
+    checked: bool = False
+
+
 class TripMeal(Entity):
-    """A meal in one of a trip's day slots. Its ingredients are the TripItems with its id
-    as meal_id. meal_id links the library meal it came from (or was saved as)."""
+    """A meal in one of a trip's day slots, with its own ingredient checklist.
+    meal_id links the library meal it came from (or was saved as)."""
 
     day: int = Field(default=0, ge=0)  # 0 = the first day of the trip
     slot: MealSlot = MealSlot.DINNER
     meal_id: str | None = None
     owner_id: str | None = None  # who is in charge of (cooking) this meal
     notes: str = ""
+    ingredients: list[TripIngredient] = Field(default_factory=list)
 
 
 class Trip(Entity):
@@ -263,22 +274,16 @@ class StandardSetPatch(BaseModel):
     supplies: list[SetSupply] | None = None
 
 
-class MealIngredientIn(BaseModel):
-    supply_id: str | None = None
-    new_name: str | None = None  # reuses a library supply by name, or creates one
-    count: int = Field(default=1, ge=1)
-
-
 class MealIn(BaseModel):
     display_name: str
     description: str = ""
-    ingredients: list[MealIngredientIn] = Field(default_factory=list)
+    ingredients: list[MealIngredient] = Field(default_factory=list)
 
 
 class MealPatch(BaseModel):
     display_name: str | None = None
     description: str | None = None
-    ingredients: list[MealIngredientIn] | None = None
+    ingredients: list[MealIngredient] | None = None
 
 
 class TripIn(BaseModel):
@@ -376,12 +381,15 @@ class TripMealPatch(BaseModel):
     notes: str | None = None
 
 
-class IngredientIn(BaseModel):
+class IngredientIn(MealIngredient):
     """Add an ingredient to a trip meal. It is also added to the linked library meal."""
 
-    supply_id: str | None = None
-    new_name: str | None = None
-    count: int | None = Field(default=None, ge=1)
-    per_person: bool | None = None
-    owner_id: str | None = None  # claims the whole item for this person
-    status: Status = Status.NEEDED
+
+class CheckedIn(BaseModel):
+    checked: bool
+
+
+class IngredientPatch(BaseModel):
+    name: str | None = None
+    amount: str | None = None
+    checked: bool | None = None

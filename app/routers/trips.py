@@ -5,9 +5,11 @@ from fastapi import APIRouter
 from .. import services as svc
 from ..models import (
     CategoryMoveIn,
+    CheckedIn,
     CloneIn,
     ContributionPatch,
     IngredientIn,
+    IngredientPatch,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
@@ -150,16 +152,26 @@ def remove_meal(trip_id: str, meal_id: str) -> Trip:
     return svc.remove_trip_meal(get_db(), trip_id, meal_id)
 
 
-@router.post("/{trip_id}/meals/{meal_id}/claim")
-def claim_meal_ingredients(trip_id: str, meal_id: str) -> Trip:
-    """The meal's owner claims every ingredient that is still short."""
-    return svc.claim_meal_ingredients(get_db(), trip_id, meal_id)
+@router.put("/{trip_id}/meals/{meal_id}/checked")
+def set_meal_checked(trip_id: str, meal_id: str, body: CheckedIn) -> Trip:
+    """Check or uncheck all of a meal's ingredients."""
+    return svc.set_meal_checked(get_db(), trip_id, meal_id, body.checked)
 
 
 @router.post("/{trip_id}/meals/{meal_id}/ingredients")
 def add_ingredient(trip_id: str, meal_id: str, body: IngredientIn) -> Trip:
-    """Add an ingredient (a trip item owned by the meal); also saved to the library meal."""
+    """Add an ingredient to the meal's checklist; also saved to the library meal."""
     return svc.add_ingredient(get_db(), trip_id, meal_id, body)
+
+
+@router.patch("/{trip_id}/meals/{meal_id}/ingredients/{ingredient_id}")
+def update_ingredient(trip_id: str, meal_id: str, ingredient_id: str, body: IngredientPatch) -> Trip:
+    return svc.update_ingredient(get_db(), trip_id, meal_id, ingredient_id, body)
+
+
+@router.delete("/{trip_id}/meals/{meal_id}/ingredients/{ingredient_id}")
+def remove_ingredient(trip_id: str, meal_id: str, ingredient_id: str) -> Trip:
+    return svc.remove_ingredient(get_db(), trip_id, meal_id, ingredient_id)
 
 
 @router.post("/{trip_id}/meals/{meal_id}/save-to-library")

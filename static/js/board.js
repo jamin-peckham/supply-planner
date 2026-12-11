@@ -53,8 +53,10 @@ function loadFilter() {
 const filter = loadFilter();
 const saveFilter = () => storage.set('boardFilters', filter);
 const filtering = () => filter.mine || filter.states.length > 0;
+/** The Mine filter is on (and I know who I am). The meal planner uses it to show my meals. */
+export const mineFilterOn = () => filter.mine && !!me();
 
-export function matchesFilter(trip, item) {
+function matchesFilter(trip, item) {
   const onlyMine = filter.mine && !!me();
   const states = itemStates(trip, item, onlyMine);
   if (onlyMine && !states.length) return false; // not mine at all
@@ -62,7 +64,6 @@ export function matchesFilter(trip, item) {
 }
 
 const board = () => document.getElementById('board');
-const cardItems = (trip) => trip.items.filter((i) => !i.meal_id);
 
 // Which part of the trip is showing: 'supplies' (category cards) or 'meals'.
 let view = storage.get('boardView', 'supplies') === 'meals' ? 'meals' : 'supplies';
@@ -142,29 +143,31 @@ function headerHtml(trip) {
 }
 
 function viewTabsHtml(trip) {
-  const supplies = cardItems(trip).length;
-  const meals = trip.meals.length;
   const tab = (key, icon, label, n) =>
     `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
       <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
   return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
-    ${tab('supplies', 'bi-backpack2', 'Supplies', supplies)}${tab('meals', 'bi-egg-fried', 'Meals', meals)}
+    ${tab('supplies', 'bi-backpack2', 'Supplies', trip.items.length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
   </nav>`;
 }
 
 function filterBarHtml() {
   const toggle = (on, attrs, label, title) =>
     `<button type="button" class="btn btn-outline-secondary${on ? ' active' : ''}" aria-pressed="${on}" ${attrs} title="${esc(title)}">${label}</button>`;
-  const mineBtn = toggle(filter.mine, 'data-act="filter-mine"', '<i class="bi bi-person"></i> Mine', me() ? 'Only what you\'re bringing' : 'Pick yourself in "I am" first');
-  const states = Object.entries(STATES)
-    .map(([k, s]) => toggle(filter.states.includes(k), `data-act="filter-state" data-state="${k}"`, s.label, s.title))
-    .join('');
+  const mineBtn = toggle(filter.mine, 'data-act="filter-mine"', '<i class="bi bi-person"></i> Mine', me() ? (view === 'meals' ? 'Only meals you own' : 'Only what you\'re bringing') : 'Pick yourself in "I am" first');
+  // Lifecycle states are about supplies; meals only narrow by owner (Mine).
+  const states =
+    view === 'meals'
+      ? ''
+      : Object.entries(STATES)
+          .map(([k, s]) => toggle(filter.states.includes(k), `data-act="filter-state" data-state="${k}"`, s.label, s.title))
+          .join('');
   const clear = filtering()
     ? '<button type="button" class="btn btn-sm btn-link filter-clear" data-act="filter-clear" title="Show everything">Clear</button>'
     : '';
   return `<div class="board-filters" role="group" aria-label="Filter items">
       <div class="btn-group btn-group-sm">${mineBtn}</div>
-      <div class="btn-group btn-group-sm" role="group" aria-label="Filter by state">${states}</div>
+      ${states ? `<div class="btn-group btn-group-sm" role="group" aria-label="Filter by state">${states}</div>` : ''}
       ${clear}
     </div>`;
 }
@@ -212,8 +215,7 @@ function chipsHtml(trip, item) {
   }${canClaim ? '<button type="button" class="chip chip-claim" data-act="claim" title="I\'ll bring this" aria-label="I\'ll bring this"><i class="bi bi-plus-lg"></i></button>' : ''}</span>`;
 }
 
-/** One item row. Ingredients (`ingredient`) live in a meal, so they don't drag onto cards. */
-export function itemHtml(trip, item, { ingredient = false } = {}) {
+function itemHtml(trip, item) {
   const supply = store.maps.supplies.get(item.supply_id);
   const name = supply?.display_name ?? '(deleted supply)';
   const need = target(trip, item);
@@ -225,9 +227,8 @@ export function itemHtml(trip, item, { ingredient = false } = {}) {
           item.per_person ? '<i class="bi bi-people"></i>' : ''
         }${have}/${need}</span>`
       : '';
-  const drag = ingredient ? '' : ` draggable="true" data-drag-type="item" data-drag-name="${esc(name)}"`;
-  return `<li class="item${isPacked(trip, item) ? ' is-packed' : ''}"${drag} data-drag-id="${item.id}">
-    ${ingredient ? '' : GRIP}
+  return `<li class="item${isPacked(trip, item) ? ' is-packed' : ''}" draggable="true" data-drag-type="item" data-drag-id="${item.id}" data-drag-name="${esc(name)}">
+    ${GRIP}
     <input class="form-check-input mt-0" type="checkbox" data-act="select-item" aria-label="Select ${esc(name)}">
     <span class="item-name" title="${esc(item.notes || name)}">${esc(name)}</span>
     ${fraction}
@@ -237,7 +238,7 @@ export function itemHtml(trip, item, { ingredient = false } = {}) {
 }
 
 function cardHtml(trip, categoryId) {
-  const all = cardItems(trip).filter((i) => i.category_id === categoryId);
+  const all = trip.items.filter((i) => i.category_id === categoryId);
   const shown = all.filter((i) => matchesFilter(trip, i));
   const packed = all.filter((i) => isPacked(trip, i)).length;
   const allPacked = all.length > 0 && packed === all.length;
@@ -451,8 +452,7 @@ const dropsAfter = (card, x) => {
 function cardDropZone(card) {
   const categoryId = card.dataset.categoryId;
   // Dragging a selected item moves the whole selection; a supply from the sidebar moves nothing.
-  const moving = (p) =>
-    p.type === 'supply' ? [] : selected.has(p.id) ? cardItems(store.trip).filter((i) => selected.has(i.id)).map((i) => i.id) : [p.id];
+  const moving = (p) => (p.type === 'supply' ? [] : selected.has(p.id) ? [...selected] : [p.id]);
   dropZone(card, {
     accepts: (p) => ['supply', 'item', 'card'].includes(p.type),
     onOver: (p, e) => {
@@ -523,7 +523,7 @@ export function renderBoard() {
 // --- Interaction ---------------------------------------------------------------
 
 async function removeCategory(categoryId) {
-  const count = cardItems(store.trip).filter((i) => i.category_id === categoryId).length;
+  const count = store.trip.items.filter((i) => i.category_id === categoryId).length;
   const name = store.name('categories', categoryId);
   if (count && !(await confirmDialog(`Remove “${name}” and its ${count} item${count === 1 ? '' : 's'} from this trip?`))) return;
   await tripCall('del', `/categories/${categoryId}`);
@@ -538,7 +538,7 @@ async function removeMember(userId) {
 
 /** Supplies on this card whose library default category is some other category. */
 function staleDefaults(categoryId) {
-  const ids = new Set(cardItems(store.trip).filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
+  const ids = new Set(store.trip.items.filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
   return [...ids].map((id) => store.maps.supplies.get(id)).filter((s) => s && s.default_category_id !== categoryId);
 }
 
@@ -556,7 +556,7 @@ async function setDefaultsFromCard(categoryId) {
 
 /** Claims on a card, and whether every one of them is packed. */
 function cardClaims(categoryId) {
-  const claims = cardItems(store.trip).filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
+  const claims = store.trip.items.filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
   return { claims, allPacked: claims.length > 0 && claims.every((c) => c.packed) };
 }
 

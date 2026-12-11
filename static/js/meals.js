@@ -1,47 +1,53 @@
 // Meal planner: the trip's days, each with breakfast, lunch and dinner slots holding
-// meals. A meal's ingredients are ordinary trip items (with meal_id set), so they get
-// the same chips, claiming, selection and bulk actions as items on category cards.
+// meals. Each meal has an owner and a simple ingredient checklist (checked or not),
+// separate from the trip's supply items.
 import { addToTrip, editEntity, tripCall } from './actions.js';
 import { api } from './api.js';
-import { itemHtml, matchesFilter } from './board.js';
+import { mineFilterOn } from './board.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone } from './dnd.js';
 import { chooseMeal, confirmDialog, formModal, pickMealSlot } from './modals.js';
-import { isPacked, MEAL_SLOTS, mealDayCount, mealDayLabel, store, tripDateDays } from './store.js';
+import { MEAL_SLOTS, mealDayCount, mealDayLabel, store, tripDateDays } from './store.js';
 import { esc, initials, storage, toast } from './ui.js';
 
 // Meals whose ingredients are folded away. Remembered per browser by trip-meal id.
 const collapsed = new Set(storage.get('collapsedMeals', []));
 
-const ingredientsOf = (trip, mealId) => trip.items.filter((i) => i.meal_id === mealId);
 const findMeal = (id) => store.trip?.meals.find((m) => m.id === id);
 
+function ingredientHtml(meal, x) {
+  const id = `ing-${x.id}`;
+  return `<li class="ingredient${x.checked ? ' is-checked' : ''}" data-ingredient-id="${x.id}">
+    <input class="form-check-input mt-0" type="checkbox" id="${id}" data-act="ingredient-check"${x.checked ? ' checked' : ''}>
+    <label class="ingredient-name" for="${id}">${esc(x.name)}</label>
+    ${x.amount ? `<span class="ingredient-amount">${esc(x.amount)}</span>` : ''}
+    <button type="button" class="btn btn-icon" data-act="ingredient-edit" title="Edit" aria-label="Edit ${esc(x.name)}"><i class="bi bi-pencil"></i></button>
+    <button type="button" class="btn btn-icon" data-act="ingredient-remove" title="Remove" aria-label="Remove ${esc(x.name)}"><i class="bi bi-x-lg"></i></button>
+  </li>`;
+}
+
 function mealHtml(trip, meal) {
-  const all = ingredientsOf(trip, meal.id);
-  const shown = all.filter((i) => matchesFilter(trip, i));
-  const packed = all.filter((i) => isPacked(trip, i)).length;
+  const all = meal.ingredients;
+  const done = all.filter((x) => x.checked).length;
   const linked = meal.meal_id && store.maps.meals.has(meal.meal_id);
-  const body = shown.length
-    ? shown.map((i) => itemHtml(trip, i, { ingredient: true })).join('')
-    : `<li class="item-empty">${all.length ? 'No ingredients match the filter' : 'No ingredients yet'}</li>`;
   const open = !collapsed.has(meal.id);
   const toggle = `${open ? 'Hide' : 'Show'} ingredients of ${meal.display_name}`;
-  return `<div class="meal${all.length && packed === all.length ? ' is-packed' : ''}${open ? '' : ' is-collapsed'}" data-meal-id="${meal.id}">
+  return `<div class="meal${all.length && done === all.length ? ' is-done' : ''}${open ? '' : ' is-collapsed'}" data-meal-id="${meal.id}">
     <div class="meal-head">
       <button type="button" class="btn btn-icon meal-toggle" data-act="meal-toggle" aria-expanded="${open}" title="${esc(toggle)}" aria-label="${esc(toggle)}">
         <i class="bi bi-chevron-right lib-chevron"></i></button>
       <span class="meal-name" data-act="meal-toggle" title="${esc(meal.notes || meal.display_name)}">${esc(meal.display_name)}</span>
       ${linked ? '' : '<i class="bi bi-bookmark-x text-body-tertiary" title="Not in the library (use the menu to save it)"></i>'}
-      ${all.length ? `<span class="cat-progress" title="Ingredients packed">${packed}/${all.length}</span>` : ''}
+      ${all.length ? `<span class="cat-progress" title="Ingredients checked off">${done}/${all.length}</span>` : ''}
       ${ownerHtml(meal)}
       <button type="button" class="btn btn-icon" data-act="meal-menu" title="Meal actions" aria-label="Actions for ${esc(meal.display_name)}"><i class="bi bi-three-dots"></i></button>
     </div>
     ${
       open
         ? `${meal.notes ? `<div class="meal-notes">${esc(meal.notes)}</div>` : ''}
-    <ul class="items">${body}</ul>
+    <ul class="ingredients">${all.length ? all.map((x) => ingredientHtml(meal, x)).join('') : '<li class="item-empty">No ingredients yet</li>'}</ul>
     <form class="quick-add" data-act="quick-add-ingredient" data-key="meal-${meal.id}">
-      <input class="form-control form-control-sm" list="ingredientOptions" placeholder="Add ingredient…" aria-label="Add ingredient to ${esc(meal.display_name)}">
+      <input class="form-control form-control-sm" list="ingredientOptions" placeholder="Add ingredient (e.g. Eggs, 6)" aria-label="Add ingredient to ${esc(meal.display_name)}">
     </form>`
         : ''
     }
@@ -60,7 +66,8 @@ function ownerHtml(meal) {
 }
 
 function slotHtml(trip, day, slot) {
-  const meals = trip.meals.filter((m) => m.day === day && m.slot === slot.key);
+  const mine = mineFilterOn();
+  const meals = trip.meals.filter((m) => m.day === day && m.slot === slot.key && (!mine || m.owner_id === store.currentUserId));
   return `<div class="meal-slot" data-day="${day}" data-slot="${slot.key}">
     <div class="slot-head">
       <i class="bi ${slot.icon}"></i><span>${slot.label}</span>
@@ -88,9 +95,14 @@ function dayHtml(trip, day, count) {
 export function mealsHtml(trip) {
   const count = mealDayCount(trip);
   const days = Array.from({ length: count }, (_, d) => dayHtml(trip, d, count)).join('');
-  const options = store.supplies
-    .filter((s) => !s.archived)
-    .map((s) => `<option value="${esc(s.display_name)}"></option>`)
+  // Suggest ingredient names used in any library meal or trip.
+  const known = new Map();
+  for (const x of [...store.meals.flatMap((m) => m.ingredients), ...store.trips.flatMap((t) => t.meals.flatMap((m) => m.ingredients))]) {
+    if (!known.has(x.name.toLowerCase())) known.set(x.name.toLowerCase(), x.name);
+  }
+  const options = [...known.values()]
+    .sort((a, b) => a.localeCompare(b))
+    .map((n) => `<option value="${esc(n)}"></option>`)
     .join('');
   const hint = trip.start_date && trip.end_date ? '' : '<span class="text-body-secondary small">Set the trip’s dates to label each day, or add days as you need them.</span>';
   const fold = trip.meals.length
@@ -110,7 +122,7 @@ export function mealsHtml(trip) {
 
 // --- Drop zones ------------------------------------------------------------------------
 
-/** Slots take library meals; meals take supplies as ingredients. */
+/** Slots take library meals dragged from the sidebar. */
 export function mealDropZones(root) {
   root.querySelectorAll('.meal-slot').forEach((el) => {
     dropZone(el, {
@@ -118,51 +130,52 @@ export function mealDropZones(root) {
       onDrop: (p) => addToTrip('meal', p.id, { day: Number(el.dataset.day), slot: el.dataset.slot }),
     });
   });
-  root.querySelectorAll('.meal').forEach((el) => {
-    dropZone(el, {
-      accepts: (p) => p.type === 'supply',
-      onDrop: (p) => addIngredient(el.dataset.mealId, { supply_id: p.id }),
-    });
-  });
 }
 
 // --- Actions ---------------------------------------------------------------------------
 
 async function addIngredient(mealId, body) {
+  const meal = findMeal(mealId);
   await tripCall('post', `/meals/${mealId}/ingredients`, body);
-  await store.loadAll(); // the library meal (and maybe a new supply) changed too
+  if (meal?.meal_id) await store.loadAll(); // the library meal learned it too
+}
+
+/** "Eggs, 6" is the name Eggs with the amount 6; without a comma it's just a name. */
+function parseIngredient(text) {
+  const i = text.indexOf(',');
+  return i < 0 ? { name: text.trim(), amount: '' } : { name: text.slice(0, i).trim(), amount: text.slice(i + 1).trim() };
 }
 
 export async function quickAddIngredient(form) {
   const input = form.querySelector('input');
-  const name = input.value.trim();
-  if (!name) return;
+  const body = parseIngredient(input.value);
+  if (!body.name) return;
   const mealId = form.closest('.meal').dataset.mealId;
-  const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
   input.value = '';
-  await addIngredient(mealId, match ? { supply_id: match.id } : { new_name: name });
+  await addIngredient(mealId, body);
   document.querySelector(`.meal[data-meal-id="${mealId}"] .quick-add input`)?.focus();
 }
 
-const setOwner = (meal, userId) => tripCall('patch', `/meals/${meal.id}`, { owner_id: userId });
+const ingredientPath = (meal, id) => `/meals/${meal.id}/ingredients/${id}`;
 
-async function claimForOwner(meal) {
-  await tripCall('post', `/meals/${meal.id}/claim`);
-  toast(`${store.name('users', meal.owner_id)} is bringing the rest of “${meal.display_name}”.`, 'success');
+async function editIngredient(meal, x) {
+  await formModal({
+    title: `Edit ${x.name}`,
+    fields: [
+      { name: 'name', label: 'Ingredient', value: x.name, required: true },
+      { name: 'amount', label: 'Amount', value: x.amount, placeholder: 'e.g. 2 lb, 1 can, 6' },
+    ],
+    onSubmit: (v) => tripCall('patch', ingredientPath(meal, x.id), v),
+  });
 }
 
-/** Ingredients still short of claims, which the owner can take on in one go. */
-const shortIngredients = (meal) =>
-  ingredientsOf(store.trip, meal.id).filter((i) =>
-    i.per_person ? !i.contributions.some((c) => c.owner_id === meal.owner_id) : i.contributions.reduce((n, c) => n + c.count, 0) < i.count,
-  );
+const setOwner = (meal, userId) => tripCall('patch', `/meals/${meal.id}`, { owner_id: userId });
 
 function ownerMenu(anchor, meal) {
   const trip = store.trip;
   const self = store.currentUserId;
   const pick = (id) => () => setOwner(meal, id);
   const others = store.users.filter((u) => !trip.member_ids.includes(u.id) && u.id !== self);
-  const short = meal.owner_id ? shortIngredients(meal).length : 0;
   showContextMenu(anchor, [
     { header: 'Who owns this meal?' },
     ...(self ? [{ label: `Me (${store.name('users', self)})`, icon: 'bi-person-check', disabled: meal.owner_id === self, action: pick(self) }, 'divider'] : []),
@@ -172,18 +185,7 @@ function ownerMenu(anchor, meal) {
       .map((id) => ({ label: store.name('users', id), icon: 'bi-person', disabled: meal.owner_id === id, action: pick(id) })),
     ...(others.length ? [{ header: 'Others (joins the trip)' }] : []),
     ...others.map((u) => ({ label: u.display_name, icon: 'bi-person-plus', action: pick(u.id) })),
-    ...(meal.owner_id
-      ? [
-          'divider',
-          {
-            label: `${store.name('users', meal.owner_id)} brings unclaimed ingredients${short ? ` (${short})` : ''}`,
-            icon: 'bi-basket',
-            disabled: !short,
-            action: () => claimForOwner(meal),
-          },
-          { label: 'No owner', icon: 'bi-person-dash', action: pick(null) },
-        ]
-      : []),
+    ...(meal.owner_id ? ['divider', { label: 'No owner', icon: 'bi-person-dash', action: pick(null) }] : []),
   ]);
 }
 
@@ -237,7 +239,7 @@ async function saveToLibrary(meal) {
 }
 
 async function removeMeal(meal) {
-  const n = ingredientsOf(store.trip, meal.id).length;
+  const n = meal.ingredients.length;
   if (n && !(await confirmDialog(`Remove “${meal.display_name}” and its ${n} ingredient${n === 1 ? '' : 's'} from this trip? The library meal stays.`))) return;
   await tripCall('del', `/meals/${meal.id}`);
 }
@@ -246,8 +248,7 @@ export function mealMenu(anchor, mealId) {
   const meal = findMeal(mealId);
   if (!meal) return;
   const linked = meal.meal_id && store.maps.meals.has(meal.meal_id);
-  const items = ingredientsOf(store.trip, meal.id);
-  const allPacked = items.length > 0 && items.every((i) => i.contributions.length && i.contributions.every((c) => c.packed));
+  const allChecked = meal.ingredients.length > 0 && meal.ingredients.every((x) => x.checked);
   showContextMenu(anchor, [
     { label: 'Edit…', icon: 'bi-pencil', action: () => editMealOnTrip(meal) },
     { label: 'Move to…', icon: 'bi-calendar-event', action: () => moveMeal(meal) },
@@ -258,13 +259,10 @@ export function mealMenu(anchor, mealId) {
       },
     },
     {
-      label: allPacked ? 'Unpack ingredients' : 'Pack claimed ingredients',
+      label: allChecked ? 'Uncheck all ingredients' : 'Check all ingredients',
       icon: 'bi-check2-square',
-      disabled: !items.some((i) => i.contributions.length),
-      action: async () => {
-        await Promise.allSettled(items.filter((i) => i.contributions.length).map((i) => api.patch(`/trips/${store.trip.id}/items/${i.id}`, { packed: !allPacked })));
-        store.setTrip(await api.get(`/trips/${store.trip.id}`));
-      },
+      disabled: !meal.ingredients.length,
+      action: () => tripCall('put', `/meals/${meal.id}/checked`, { checked: !allChecked }),
     },
     { label: linked ? 'Save ingredients to library' : 'Save to library', icon: 'bi-bookmark-plus', action: () => saveToLibrary(meal) },
     { label: 'Edit library meal…', icon: 'bi-egg-fried', disabled: !linked, action: () => editEntity('meal', meal.meal_id) },
@@ -281,6 +279,17 @@ export function handleMealClick(act, el) {
       toggleMeal(el.closest('.meal').dataset.mealId);
       store.emit();
       return true;
+    case 'ingredient-check':
+    case 'ingredient-edit':
+    case 'ingredient-remove': {
+      const meal = findMeal(el.closest('.meal').dataset.mealId);
+      const x = meal?.ingredients.find((i) => i.id === el.closest('.ingredient').dataset.ingredientId);
+      if (!x) return true;
+      if (act === 'ingredient-check') tripCall('patch', ingredientPath(meal, x.id), { checked: el.checked });
+      else if (act === 'ingredient-edit') editIngredient(meal, x);
+      else tripCall('del', ingredientPath(meal, x.id));
+      return true;
+    }
     case 'meal-owner': {
       const meal = findMeal(el.closest('.meal').dataset.mealId);
       if (meal) ownerMenu(el, meal);

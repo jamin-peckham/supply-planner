@@ -122,7 +122,7 @@ def _item(db: Database, trip: Trip, ref: str) -> str:
         raise ToolError(f"No item named '{ref}' on trip '{trip.display_name}'.")
     raise ToolError(
         f"'{ref}' appears {len(matches)} times on this trip; use an item id: "
-        + ", ".join(f"{m.id} ({_where(db, trip, m)})" for m in matches)
+        + ", ".join(f"{m.id} (category: {_name(db.categories, m.category_id)})" for m in matches)
     )
 
 
@@ -132,14 +132,6 @@ def _name(repo: Repository[Any], obj_id: str | None) -> str:
 
 
 # --- Presentation --------------------------------------------------------------
-
-
-def _where(db: Database, trip: Trip, item: TripItem) -> str:
-    """Where an item sits: its category card, or the meal it is an ingredient of."""
-    if item.meal_id:
-        meal = next((m for m in trip.meals if m.id == item.meal_id), None)
-        return f"meal: {meal.display_name} (day {meal.day + 1} {meal.slot.value})" if meal else "meal"
-    return _name(db.categories, item.category_id)
 
 
 def _missing_people(db: Database, trip: Trip, item: TripItem) -> list[str]:
@@ -171,7 +163,7 @@ def _item_view(db: Database, trip: Trip, item: TripItem) -> dict[str, Any]:
 def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     categories = []
     for cid in trip.category_ids:
-        items = [_item_view(db, trip, i) for i in trip.items if i.category_id == cid and not i.meal_id]
+        items = [_item_view(db, trip, i) for i in trip.items if i.category_id == cid]
         categories.append({"category": _name(db.categories, cid), "items": items})
     meals = [
         {
@@ -180,7 +172,9 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
             "slot": m.slot.value,
             "name": m.display_name,
             **({"owner": _name(db.users, m.owner_id)} if m.owner_id else {}),
-            "ingredients": [_item_view(db, trip, i) for i in trip.items if i.meal_id == m.id],
+            "ingredients": [
+                {"name": x.name, **({"amount": x.amount} if x.amount else {}), "checked": x.checked} for x in m.ingredients
+            ],
         }
         for m in sorted(trip.meals, key=lambda m: (m.day, list(MealSlot).index(m.slot)))
     ]
@@ -229,9 +223,11 @@ def trip_markdown(db: Database, trip: Trip) -> str:
     if view.get("meals"):
         lines.append("## Meals")
         for m in view["meals"]:
-            names = ", ".join(i["name"] for i in m["ingredients"])
             owner = f" — {m['owner']}" if m.get("owner") else ""
-            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}{f' ({names})' if names else ''}")
+            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}")
+            for x in m["ingredients"]:
+                amount = f" ({x['amount']})" if x.get("amount") else ""
+                lines.append(f"  - [{'x' if x['checked'] else ' '}] {x['name']}{amount}")
         lines.append("")
     return "\n".join(lines)
 
@@ -326,7 +322,7 @@ def trip_gaps(trip: str) -> dict[str, Any]:
     for i in t.items:
         name = _name(db.supplies, i.supply_id)
         if (missing := i.target(members) - i.covered()) > 0:
-            entry = {"name": name, "category": _where(db, t, i), "missing": missing}
+            entry = {"name": name, "category": _name(db.categories, i.category_id), "missing": missing}
             if i.per_person:
                 entry["missing_people"] = _missing_people(db, t, i)
             short.append(entry)
@@ -343,9 +339,7 @@ def trip_gaps(trip: str) -> dict[str, Any]:
         "short": short,
         "to_buy": to_buy,
         "unpacked": unpacked,
-        "empty_categories": [
-            _name(db.categories, c) for c in t.category_ids if not any(i.category_id == c and not i.meal_id for i in t.items)
-        ],
+        "empty_categories": [_name(db.categories, c) for c in t.category_ids if not any(i.category_id == c for i in t.items)],
         "bringing_by_person": by_person,
     }
 

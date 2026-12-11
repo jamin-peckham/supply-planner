@@ -846,7 +846,7 @@ body {
   white-space: nowrap;
 }
 
-.meal.is-packed .meal-name {
+.meal.is-done .meal-name {
   text-decoration: line-through;
   color: var(--bs-secondary-color);
 }
@@ -857,14 +857,61 @@ body {
   color: var(--bs-secondary-color);
 }
 
-.meal .items {
-  min-height: 0;
-  padding: 0.15rem 0;
+.ingredients {
+  list-style: none;
+  margin: 0;
+  padding: 0.2rem 0;
 }
 
-.meal .item {
-  cursor: default;
-  padding-left: 0.6rem;
+.ingredient {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.15rem 0.35rem 0.15rem 0.6rem;
+}
+
+.ingredient:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.ingredient-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ingredient-amount {
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+  white-space: nowrap;
+}
+
+.ingredient.is-checked .ingredient-name {
+  text-decoration: line-through;
+  color: var(--bs-secondary-color);
+}
+
+/* Edit/remove stay out of the way until the row is hovered (always shown on touch). */
+.ingredient .btn-icon {
+  opacity: 0;
+}
+
+.ingredient:hover .btn-icon,
+.ingredient .btn-icon:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ingredient .btn-icon {
+    opacity: 1;
+  }
+}
+
+.ingredient-amount-input {
+  max-width: 9rem;
 }
 
 .meal .quick-add {

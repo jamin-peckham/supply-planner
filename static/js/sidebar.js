@@ -56,7 +56,7 @@ const SECTIONS = [
     list: (s) => s.meals,
     subtitle: (m) =>
       m.ingredients.length
-        ? m.ingredients.map((x) => store.name('supplies', x.supply_id)).join(', ')
+        ? m.ingredients.map((x) => x.name).join(', ')
         : 'No ingredients yet',
     addTitle: 'Add to a day of the trip',
   },
