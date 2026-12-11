@@ -90,7 +90,7 @@ def remove_category(trip_id: str, category_id: str) -> Trip:
 
 @router.put("/{trip_id}/categories/{category_id}/packed")
 def set_category_packed(trip_id: str, category_id: str, body: PackedIn) -> Trip:
-    return svc.set_category_packed(get_db(), trip_id, category_id, body.packed)
+    return svc.set_category_packed(get_db(), trip_id, category_id, body.packed, body.viewer_id)
 
 
 @router.post("/{trip_id}/categories/{category_id}/adopt-defaults")

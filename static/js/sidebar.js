@@ -5,13 +5,13 @@
 import { addToTrip, createEntity, editEntity, entityMenu } from './actions.js';
 import { showContextMenu } from './contextMenu.js';
 import { makeDraggable } from './dnd.js';
-import { store, UNCATEGORIZED_ID } from './store.js';
+import { store, UNCATEGORIZED_ID, visibleItems } from './store.js';
 import { esc, storage } from './ui.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function formatDates(t) {
-  if (!t.start_date && !t.end_date) return `${plural(t.items.length, 'item')}`;
+  if (!t.start_date && !t.end_date) return `${plural(visibleItems(t).length, 'item')}`;
   return [t.start_date, t.end_date].filter(Boolean).join(' → ');
 }
 
@@ -88,7 +88,7 @@ function computeInTrip(trip) {
   return {
     user: new Set(trip?.member_ids ?? []),
     category: new Set(trip?.category_ids ?? []),
-    supply: new Set((trip?.items ?? []).map((i) => i.supply_id)),
+    supply: new Set((trip ? visibleItems(trip) : []).map((i) => i.supply_id)),
     meal: new Set((trip?.meals ?? []).map((m) => m.meal_id).filter(Boolean)),
   };
 }

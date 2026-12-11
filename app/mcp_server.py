@@ -52,7 +52,8 @@ Trip Supply Planner: a shared library of users, categories, supplies and standar
 composed into trips. Each trip item is a library supply with a target count (or one per
 member when per_person) and contributions: who brings how many, each with its own status
 (needed = still to buy, owned) and packed flag. Several people can share one item, e.g.
-Alice brings 4 of 6 water jugs and Bob 2. Refer to anything by display name or id. Typical flow:
+Alice brings 4 of 6 water jugs and Bob 2. A personal item (personal_to) is one person's
+own, shown only to them in the app; the rest of the list is shared. Refer to anything by display name or id. Typical flow:
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
 supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought.
@@ -158,6 +159,7 @@ def _item_view(db: Database, trip: Trip, item: TripItem) -> dict[str, Any]:
         "name": _name(db.supplies, item.supply_id),
         "target": target,
         **({"per_person": True} if item.per_person else {}),
+        **({"personal_to": _name(db.users, item.personal_to)} if item.personal_to else {}),
         "covered": item.covered(),
         "short": max(0, target - item.covered()),
         "packed": item.fully_packed(members),
@@ -263,7 +265,7 @@ def trip_markdown(db: Database, trip: Trip) -> str:
         lines.append(f"## {cat['category']}")
         for i in cat["items"]:
             box = "x" if i["packed"] else " "
-            each = " (one per person)" if i.get("per_person") else ""
+            each = " (one per person)" if i.get("per_person") else f" (personal, {i['personal_to']})" if i.get("personal_to") else ""
             who = ", ".join(
                 f"{b['who']}{f' ×{b['count']}' if b['count'] > 1 else ''} ({'packed' if b['packed'] else b['status']})"
                 for b in i["bringing"]
@@ -453,6 +455,7 @@ class ItemSpec(BaseModel):
     per_person: bool | None = Field(None, description="One per trip member instead of a fixed count. Defaults to the supply's setting")
     owner: str | None = Field(None, description="User name or id who brings it (all of it, or their one for per-person); joins the trip")
     status: Literal["needed", "owned"] = Field("needed", description="Whether the owner still has to get it")
+    personal: bool = Field(False, description="The owner's own item, shown only to them in the app (needs owner)")
 
 
 class Share(BaseModel):
@@ -471,6 +474,7 @@ class ItemChange(BaseModel):
     packed: bool | None = Field(None, description="Pack or unpack every claim on the item")
     status: Literal["needed", "owned"] | None = Field(None, description="Set every claim on the item")
     bringing: list[Share] | None = Field(None, description="Add or change claims; people not listed keep theirs")
+    personal_to: str | None = Field(None, description="Make it this user's own item (name or id), shown only to them; \"\" shares it again")
 
 
 @mcp.tool(annotations=WRITE)
@@ -577,6 +581,7 @@ def add_items(trip: str, items: list[ItemSpec]) -> dict[str, Any]:
                 per_person=spec.per_person,
                 status=Status(spec.status),
                 owner_id=_user_id(db, spec.owner),
+                personal=spec.personal,
             )
             t = svc.add_item(db, t.id, body)
         return _trip_view(db, t)
@@ -602,6 +607,8 @@ def update_items(trip: str, changes: list[ItemChange]) -> dict[str, Any]:
                 patch["status"] = Status(ch.status)
             if ch.category is not None:
                 patch["category_id"] = _category_id(db, ch.category)
+            if ch.personal_to is not None:
+                patch["personal_to"] = _user_id(db, ch.personal_to)
             if patch:
                 t = svc.update_item(db, t.id, item_id, ItemPatch(**patch))
             for share in ch.bringing or []:

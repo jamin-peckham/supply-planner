@@ -113,6 +113,8 @@ class TripItem(BaseModel):
     """A supply on a trip: how many are needed, and who brings how many.
 
     The target is `count`, or one per trip member when `per_person` is set.
+    A personal item (`personal_to`) is only shown to that person: they are its one
+    contributor, and it never counts per person.
     """
 
     id: str = Field(default_factory=new_id)
@@ -122,6 +124,7 @@ class TripItem(BaseModel):
     per_person: bool = False
     contributions: list[Contribution] = Field(default_factory=list)
     notes: str = ""
+    personal_to: str | None = None  # user who keeps this item to themselves
 
     def contribution(self, owner_id: str) -> Contribution | None:
         return next((c for c in self.contributions if c.owner_id == owner_id), None)
@@ -328,6 +331,7 @@ class TripCategoryIn(BaseModel):
 
 class PackedIn(BaseModel):
     packed: bool
+    viewer_id: str | None = None  # who is packing: other people's personal items are left alone
 
 
 class ItemIn(BaseModel):
@@ -339,6 +343,7 @@ class ItemIn(BaseModel):
     owner_id: str | None = None  # claims the whole item for this person
     status: Status = Status.NEEDED  # of the owner's contribution
     before_id: str | None = None  # item to land in front of; None = end of the card
+    personal: bool = False  # only the owner sees it (needs owner_id)
 
 
 class ForgottenIn(BaseModel):
@@ -371,6 +376,7 @@ class ItemPatch(BaseModel):
     status: Status | None = None  # applied to every contribution
     packed: bool | None = None  # applied to every contribution
     contributions: list[Contribution] | None = None  # replaces them all
+    personal_to: str | None = None  # make it this person's own item; null shares it again
 
 
 class ContributionPatch(BaseModel):
