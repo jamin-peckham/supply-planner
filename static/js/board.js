@@ -1,4 +1,4 @@
-// Main screen: the open trip as a grid of category cards.
+// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner.
 // Cards and items each show two direct controls (select checkbox, remove). An item's
 // chips are the people bringing it: tap one to step it from still-to-get to has-it to
 // packed, + to claim it yourself.
@@ -8,6 +8,7 @@ import { addToTrip, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
+import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, target } from './store.js';
 import { esc, initials, storage, toast } from './ui.js';
@@ -53,7 +54,7 @@ const filter = loadFilter();
 const saveFilter = () => storage.set('boardFilters', filter);
 const filtering = () => filter.mine || filter.states.length > 0;
 
-function matchesFilter(trip, item) {
+export function matchesFilter(trip, item) {
   const onlyMine = filter.mine && !!me();
   const states = itemStates(trip, item, onlyMine);
   if (onlyMine && !states.length) return false; // not mine at all
@@ -61,6 +62,10 @@ function matchesFilter(trip, item) {
 }
 
 const board = () => document.getElementById('board');
+const cardItems = (trip) => trip.items.filter((i) => !i.meal_id);
+
+// Which part of the trip is showing: 'supplies' (category cards) or 'meals'.
+let view = storage.get('boardView', 'supplies') === 'meals' ? 'meals' : 'supplies';
 const findItem = (id) => store.trip?.items.find((i) => i.id === id);
 
 // Selected item ids. Local to this browser; cleared when another trip opens.
@@ -124,6 +129,7 @@ function headerHtml(trip) {
       <button type="button" class="btn btn-sm btn-outline-secondary" data-act="trip-menu" title="More" aria-label="More trip actions"><i class="bi bi-three-dots"></i></button>
     </div>
     <div class="members mt-2">${chips || '<span class="text-body-secondary small">No members yet — drag users here or use + in the sidebar.</span>'}${join}</div>
+    ${viewTabsHtml(trip)}
     <div class="d-flex align-items-center gap-3 flex-wrap mt-2">
       <div class="progress flex-grow-1" role="progressbar" aria-label="Packed" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
         <div class="progress-bar bg-success" style="width:${pct}%"></div>
@@ -133,6 +139,17 @@ function headerHtml(trip) {
       ${filterBarHtml()}
     </div>
   </header>`;
+}
+
+function viewTabsHtml(trip) {
+  const supplies = cardItems(trip).length;
+  const meals = trip.meals.length;
+  const tab = (key, icon, label, n) =>
+    `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
+      <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
+  return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
+    ${tab('supplies', 'bi-backpack2', 'Supplies', supplies)}${tab('meals', 'bi-egg-fried', 'Meals', meals)}
+  </nav>`;
 }
 
 function filterBarHtml() {
@@ -195,7 +212,8 @@ function chipsHtml(trip, item) {
   }${canClaim ? '<button type="button" class="chip chip-claim" data-act="claim" title="I\'ll bring this" aria-label="I\'ll bring this"><i class="bi bi-plus-lg"></i></button>' : ''}</span>`;
 }
 
-function itemHtml(trip, item) {
+/** One item row. Ingredients (`ingredient`) live in a meal, so they don't drag onto cards. */
+export function itemHtml(trip, item, { ingredient = false } = {}) {
   const supply = store.maps.supplies.get(item.supply_id);
   const name = supply?.display_name ?? '(deleted supply)';
   const need = target(trip, item);
@@ -207,8 +225,9 @@ function itemHtml(trip, item) {
           item.per_person ? '<i class="bi bi-people"></i>' : ''
         }${have}/${need}</span>`
       : '';
-  return `<li class="item${isPacked(trip, item) ? ' is-packed' : ''}" draggable="true" data-drag-type="item" data-drag-id="${item.id}" data-drag-name="${esc(name)}">
-    ${GRIP}
+  const drag = ingredient ? '' : ` draggable="true" data-drag-type="item" data-drag-name="${esc(name)}"`;
+  return `<li class="item${isPacked(trip, item) ? ' is-packed' : ''}"${drag} data-drag-id="${item.id}">
+    ${ingredient ? '' : GRIP}
     <input class="form-check-input mt-0" type="checkbox" data-act="select-item" aria-label="Select ${esc(name)}">
     <span class="item-name" title="${esc(item.notes || name)}">${esc(name)}</span>
     ${fraction}
@@ -218,7 +237,7 @@ function itemHtml(trip, item) {
 }
 
 function cardHtml(trip, categoryId) {
-  const all = trip.items.filter((i) => i.category_id === categoryId);
+  const all = cardItems(trip).filter((i) => i.category_id === categoryId);
   const shown = all.filter((i) => matchesFilter(trip, i));
   const packed = all.filter((i) => isPacked(trip, i)).length;
   const allPacked = all.length > 0 && packed === all.length;
@@ -236,7 +255,7 @@ function cardHtml(trip, categoryId) {
       <button type="button" class="btn btn-icon" data-act="remove-cat" title="Remove from trip" aria-label="Remove ${esc(name)} from trip"><i class="bi bi-x-lg"></i></button>
     </div>
     <ul class="items">${body}</ul>
-    <form class="quick-add" data-act="quick-add">
+    <form class="quick-add" data-act="quick-add" data-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="Add supply…" aria-label="Add supply to ${esc(name)}">
       <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
     </form>
@@ -253,13 +272,17 @@ function supplyOptions(categoryId) {
 
 function tripHtml(trip) {
   const cards = trip.category_ids.map((c) => cardHtml(trip, c)).join('');
-  return `${headerHtml(trip)}
-    <div class="board-grid">${cards}
+  const body =
+    view === 'meals'
+      ? mealsHtml(trip)
+      : `<div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>
         <small>or drag categories, supplies and sets here</small>
       </div>
-    </div>
+    </div>`;
+  return `${headerHtml(trip)}
+    ${body}
     <div class="board-footer">
       ${reordering ? '<button type="button" class="btn btn-primary reorder-done" data-act="end-reorder"><i class="bi bi-check2"></i><span>Done</span></button>' : ''}
       <div class="bulk-bar" role="toolbar" aria-label="Selected items" hidden></div>
@@ -428,7 +451,8 @@ const dropsAfter = (card, x) => {
 function cardDropZone(card) {
   const categoryId = card.dataset.categoryId;
   // Dragging a selected item moves the whole selection; a supply from the sidebar moves nothing.
-  const moving = (p) => (p.type === 'supply' ? [] : selected.has(p.id) ? [...selected] : [p.id]);
+  const moving = (p) =>
+    p.type === 'supply' ? [] : selected.has(p.id) ? cardItems(store.trip).filter((i) => selected.has(i.id)).map((i) => i.id) : [p.id];
   dropZone(card, {
     accepts: (p) => ['supply', 'item', 'card'].includes(p.type),
     onOver: (p, e) => {
@@ -455,10 +479,8 @@ export function renderBoard() {
   const root = board();
   // Keep focus and text in a quick-add box across background re-renders.
   const active = document.activeElement;
-  const keep =
-    active?.closest?.('.quick-add') && root.contains(active)
-      ? { cat: active.closest('.cat-card').dataset.categoryId, value: active.value, pos: active.selectionStart }
-      : null;
+  const form = active?.closest?.('.quick-add');
+  const keep = form && root.contains(active) ? { key: form.dataset.key, value: active.value, pos: active.selectionStart } : null;
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
@@ -481,6 +503,7 @@ export function renderBoard() {
   if (sameTrip) root.scrollTop = scrollTop;
 
   root.querySelectorAll('.cat-card').forEach(cardDropZone);
+  mealDropZones(root);
 
   // Drop selected ids that are gone or hidden by the filter.
   const shown = new Set(visibleIds());
@@ -488,7 +511,7 @@ export function renderBoard() {
   syncSelection();
 
   if (keep) {
-    const input = root.querySelector(`.cat-card[data-category-id="${keep.cat}"] .quick-add input`);
+    const input = root.querySelector(`.quick-add[data-key="${keep.key}"] input`);
     if (input) {
       input.value = keep.value;
       input.focus({ preventScroll: true });
@@ -500,7 +523,7 @@ export function renderBoard() {
 // --- Interaction ---------------------------------------------------------------
 
 async function removeCategory(categoryId) {
-  const count = store.trip.items.filter((i) => i.category_id === categoryId).length;
+  const count = cardItems(store.trip).filter((i) => i.category_id === categoryId).length;
   const name = store.name('categories', categoryId);
   if (count && !(await confirmDialog(`Remove “${name}” and its ${count} item${count === 1 ? '' : 's'} from this trip?`))) return;
   await tripCall('del', `/categories/${categoryId}`);
@@ -515,7 +538,7 @@ async function removeMember(userId) {
 
 /** Supplies on this card whose library default category is some other category. */
 function staleDefaults(categoryId) {
-  const ids = new Set(store.trip.items.filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
+  const ids = new Set(cardItems(store.trip).filter((i) => i.category_id === categoryId).map((i) => i.supply_id));
   return [...ids].map((id) => store.maps.supplies.get(id)).filter((s) => s && s.default_category_id !== categoryId);
 }
 
@@ -533,7 +556,7 @@ async function setDefaultsFromCard(categoryId) {
 
 /** Claims on a card, and whether every one of them is packed. */
 function cardClaims(categoryId) {
-  const claims = store.trip.items.filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
+  const claims = cardItems(store.trip).filter((i) => i.category_id === categoryId).flatMap((i) => i.contributions);
   return { claims, allPacked: claims.length > 0 && claims.every((c) => c.packed) };
 }
 
@@ -686,7 +709,7 @@ export function initBoard() {
 
   // The whole board is the outer drop zone; category cards are inner zones.
   dropZone(root, {
-    accepts: (p) => !!store.trip && ['category', 'supply', 'set', 'user', 'trip'].includes(p.type),
+    accepts: (p) => !!store.trip && ['category', 'supply', 'set', 'user', 'trip', 'meal'].includes(p.type),
     onDrop: (p) => addToTrip(p.type, p.id),
   });
 
@@ -701,7 +724,12 @@ export function initBoard() {
     const act = el.dataset.act;
     const itemEl = el.closest('.item');
     const cardEl = el.closest('.cat-card');
+    if (handleMealClick(act, el)) return;
     switch (act) {
+      case 'view':
+        view = el.dataset.view;
+        storage.set('boardView', view);
+        return renderBoard();
       case 'new-trip':
         return createEntity('trip');
       case 'open-trip':
@@ -768,7 +796,10 @@ export function initBoard() {
     }
   });
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.matches('.add-card')) addCategoryPrompt();
+    if (e.key === 'Enter' && e.target.matches('.add-card')) {
+      if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
+      else addCategoryPrompt();
+    }
   });
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input:not([type=checkbox]), textarea, select');
@@ -781,7 +812,8 @@ export function initBoard() {
     const form = e.target.closest('.quick-add');
     if (!form) return;
     e.preventDefault();
-    quickAdd(form);
+    if (form.dataset.act === 'quick-add-ingredient') quickAddIngredient(form);
+    else quickAdd(form);
   });
   root.addEventListener('dblclick', (e) => {
     const itemEl = e.target.closest('.item');
@@ -801,6 +833,8 @@ export function initBoard() {
       else if (item) itemMenu(e, item);
       return;
     }
+    const mealEl = e.target.closest('.meal');
+    if (mealEl) return mealMenu(e, mealEl.dataset.mealId);
     const cardEl = e.target.closest('.cat-card');
     if (cardEl) return cardMenu(e, cardEl.dataset.categoryId);
     if (e.target.closest('.trip-header')) return tripMenu(e);

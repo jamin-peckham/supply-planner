@@ -49,6 +49,18 @@ const SECTIONS = [
     addTitle: 'Add category card to trip',
   },
   {
+    // Reusable meals with their ingredients, for the trip's meal planner.
+    type: 'meal',
+    title: 'Meals',
+    icon: 'bi-egg-fried',
+    list: (s) => s.meals,
+    subtitle: (m) =>
+      m.ingredients.length
+        ? m.ingredients.map((x) => store.name('supplies', x.supply_id)).join(', ')
+        : 'No ingredients yet',
+    addTitle: 'Add to a day of the trip',
+  },
+  {
     type: 'set',
     title: 'Standard Sets',
     icon: 'bi-collection',
@@ -70,13 +82,14 @@ const filters = {};
 
 // Ids of library objects the open trip already uses, so the sidebar can grey them out.
 // Entries stay usable: a supply can sit on more than one card.
-let inTrip = { user: new Set(), category: new Set(), supply: new Set() };
+let inTrip = { user: new Set(), category: new Set(), supply: new Set(), meal: new Set() };
 
 function computeInTrip(trip) {
   return {
     user: new Set(trip?.member_ids ?? []),
     category: new Set(trip?.category_ids ?? []),
     supply: new Set((trip?.items ?? []).map((i) => i.supply_id)),
+    meal: new Set((trip?.meals ?? []).map((m) => m.meal_id).filter(Boolean)),
   };
 }
 

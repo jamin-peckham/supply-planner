@@ -1,9 +1,9 @@
 """Domain models.
 
 Two layers:
-- Library objects (User, Category, Supply, StandardSet) are reusable definitions.
+- Library objects (User, Category, Supply, StandardSet, Meal) are reusable definitions.
 - A Trip composes library objects by GUID and only stores trip-specific state
-  (member/category id lists and TripItems).
+  (member/category id lists, TripItems and TripMeals).
 """
 
 from datetime import date
@@ -73,6 +73,24 @@ class StandardSet(Entity):
     supplies: list[SetSupply] = Field(default_factory=list)
 
 
+class MealIngredient(BaseModel):
+    supply_id: str
+    count: int = Field(default=1, ge=1)
+
+
+class Meal(Entity):
+    """A reusable meal: a name and the supplies (ingredients) it takes."""
+
+    description: str = ""
+    ingredients: list[MealIngredient] = Field(default_factory=list)
+
+
+class MealSlot(StrEnum):
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    DINNER = "dinner"
+
+
 # --- Trip --------------------------------------------------------------------
 
 
@@ -98,6 +116,9 @@ class TripItem(BaseModel):
     per_person: bool = False
     contributions: list[Contribution] = Field(default_factory=list)
     notes: str = ""
+    # Set for a meal's ingredient: the item belongs to that TripMeal instead of a
+    # category card. category_id then only records the supply's default category.
+    meal_id: str | None = None
 
     def contribution(self, owner_id: str) -> Contribution | None:
         return next((c for c in self.contributions if c.owner_id == owner_id), None)
@@ -116,6 +137,16 @@ class TripItem(BaseModel):
         )
 
 
+class TripMeal(Entity):
+    """A meal in one of a trip's day slots. Its ingredients are the TripItems with its id
+    as meal_id. meal_id links the library meal it came from (or was saved as)."""
+
+    day: int = Field(default=0, ge=0)  # 0 = the first day of the trip
+    slot: MealSlot = MealSlot.DINNER
+    meal_id: str | None = None
+    notes: str = ""
+
+
 class Trip(Entity):
     description: str = ""
     start_date: date | None = None
@@ -123,6 +154,9 @@ class Trip(Entity):
     member_ids: list[str] = Field(default_factory=list)
     category_ids: list[str] = Field(default_factory=list)
     items: list[TripItem] = Field(default_factory=list)
+    meals: list[TripMeal] = Field(default_factory=list)
+    # Days shown in the meal planner when the trip has no dates (or more days than its dates).
+    meal_days: int = Field(default=0, ge=0)
     version: int = 0
     template_source_id: str | None = None
 
@@ -228,6 +262,24 @@ class StandardSetPatch(BaseModel):
     supplies: list[SetSupply] | None = None
 
 
+class MealIngredientIn(BaseModel):
+    supply_id: str | None = None
+    new_name: str | None = None  # reuses a library supply by name, or creates one
+    count: int = Field(default=1, ge=1)
+
+
+class MealIn(BaseModel):
+    display_name: str
+    description: str = ""
+    ingredients: list[MealIngredientIn] = Field(default_factory=list)
+
+
+class MealPatch(BaseModel):
+    display_name: str | None = None
+    description: str | None = None
+    ingredients: list[MealIngredientIn] | None = None
+
+
 class TripIn(BaseModel):
     display_name: str
     description: str = ""
@@ -241,6 +293,7 @@ class TripPatch(BaseModel):
     description: str | None = None
     start_date: date | None = None
     end_date: date | None = None
+    meal_days: int | None = Field(default=None, ge=0)
 
 
 class CloneIn(BaseModel):
@@ -298,3 +351,34 @@ class ContributionPatch(BaseModel):
     count: int | None = Field(default=None, ge=1)
     status: Status | None = None
     packed: bool | None = None
+
+
+class TripMealIn(BaseModel):
+    """Put a meal in a day slot: a library meal (its ingredients come along) or a new name.
+
+    A new name reuses the library meal of that name, or creates one, so it can be reused.
+    """
+
+    day: int = Field(default=0, ge=0)
+    slot: MealSlot = MealSlot.DINNER
+    meal_id: str | None = None
+    new_name: str | None = None
+    notes: str = ""
+
+
+class TripMealPatch(BaseModel):
+    display_name: str | None = None
+    day: int | None = Field(default=None, ge=0)
+    slot: MealSlot | None = None
+    notes: str | None = None
+
+
+class IngredientIn(BaseModel):
+    """Add an ingredient to a trip meal. It is also added to the linked library meal."""
+
+    supply_id: str | None = None
+    new_name: str | None = None
+    count: int | None = Field(default=None, ge=1)
+    per_person: bool | None = None
+    owner_id: str | None = None  # claims the whole item for this person
+    status: Status = Status.NEEDED

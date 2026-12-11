@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel
 
-from .models import UNCATEGORIZED_ID, Category, StandardSet, Supply, Trip, User
+from .models import UNCATEGORIZED_ID, Category, Meal, StandardSet, Supply, Trip, User
 
 
 class Repository[T: BaseModel]:
@@ -80,6 +80,7 @@ class Database:
         self.standard_sets = Repository(
             root, "standard_sets", StandardSet, self._bump, self.revision
         )
+        self.meals = Repository(root, "meals", Meal, self._bump, self.revision)
         self.trips = Repository(root, "trips", Trip, self._bump, self.revision)
         if UNCATEGORIZED_ID not in self.categories:
             self.categories.save(
@@ -98,6 +99,7 @@ class Database:
                 "categories": self.categories,
                 "supplies": self.supplies,
                 "standard_sets": self.standard_sets,
+                "meals": self.meals,
                 "trips": self.trips,
             }
             return {

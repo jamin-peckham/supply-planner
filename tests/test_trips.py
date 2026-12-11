@@ -283,7 +283,7 @@ def test_revision_reports_what_changed(client, make):
     """Per-kind and per-trip revisions let browsers refetch only what changed."""
     a, b = make.trip("A"), make.trip("B")
     before = client.get("/api/revision").json()
-    assert set(before["kinds"]) == {"users", "categories", "supplies", "standard_sets", "trips"}
+    assert set(before["kinds"]) == {"users", "categories", "supplies", "standard_sets", "meals", "trips"}
     assert set(before["trips"]) == {a["id"], b["id"]}
 
     client.patch(f"/api/trips/{a['id']}", json={"display_name": "A2"})

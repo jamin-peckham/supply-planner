@@ -12,13 +12,18 @@ from pydantic import BaseModel
 
 from .models import (
     UNCATEGORIZED_ID,
+    new_id,
     Category,
     CloneIn,
     Contribution,
     ContributionPatch,
     ItemIn,
     ItemMoveIn,
+    IngredientIn,
     ItemPatch,
+    Meal,
+    MealIn,
+    MealIngredient,
     SetSupply,
     StandardSet,
     StandardSetIn,
@@ -28,6 +33,9 @@ from .models import (
     Trip,
     TripIn,
     TripItem,
+    TripMeal,
+    TripMealIn,
+    TripMealPatch,
     User,
 )
 from .storage import Database, Repository
@@ -143,7 +151,7 @@ def delete_category(db: Database, category_id: str) -> None:
             for item in trip.items:
                 if item.category_id == category_id:
                     item.category_id = UNCATEGORIZED_ID
-                    had_items = True
+                    had_items = had_items or item.meal_id is None
             trip.category_ids = _replace_category(trip.category_ids, category_id, UNCATEGORIZED_ID)
             if had_items and UNCATEGORIZED_ID not in trip.category_ids:
                 trip.category_ids.append(UNCATEGORIZED_ID)
@@ -185,8 +193,10 @@ def update_supply(db: Database, supply_id: str, patch: BaseModel) -> Supply:
 
 
 def supply_in_use(db: Database, supply_id: str) -> bool:
-    return any(i.supply_id == supply_id for t in db.trips.all() for i in t.items) or any(
-        s.supply_id == supply_id for ss in db.standard_sets.all() for s in ss.supplies
+    return (
+        any(i.supply_id == supply_id for t in db.trips.all() for i in t.items)
+        or any(s.supply_id == supply_id for ss in db.standard_sets.all() for s in ss.supplies)
+        or any(x.supply_id == supply_id for m in db.meals.all() for x in m.ingredients)
     )
 
 
@@ -245,7 +255,7 @@ def standard_set_from_trip(db: Database, trip_id: str, display_name: str | None)
     with db.lock:
         trip = _require(db.trips, trip_id, "Trip")
         seen: dict[tuple[str, str], SetSupply] = {}
-        for item in trip.items:
+        for item in _card_items(trip):
             key = (item.supply_id, item.category_id)
             if key not in seen:
                 seen[key] = SetSupply(supply_id=item.supply_id, category_id=item.category_id, count=item.count)
@@ -266,7 +276,7 @@ def adopt_trip_categories(db: Database, trip_id: str, category_id: str | None = 
     with db.lock:
         trip = _require(db.trips, trip_id, "Trip")
         cards: dict[str, set[str]] = {}
-        for item in trip.items:
+        for item in _card_items(trip):
             if category_id is None or item.category_id == category_id:
                 cards.setdefault(item.supply_id, set()).add(item.category_id)
         updated, ambiguous = [], []
@@ -308,6 +318,11 @@ def _ensure_member(trip: Trip, user_id: str) -> None:
         trip.member_ids.append(user_id)
 
 
+def _card_items(trip: Trip) -> list[TripItem]:
+    """Items on category cards, i.e. everything but meal ingredients."""
+    return [i for i in trip.items if i.meal_id is None]
+
+
 def _find_item(trip: Trip, item_id: str) -> TripItem:
     item = next((i for i in trip.items if i.id == item_id), None)
     if item is None:
@@ -326,14 +341,19 @@ def _place_items(trip: Trip, item_ids: list[str], category_id: str, before_id: s
     if before_id in wanted:
         raise Invalid("An item can't be moved in front of itself")
     moving = [i for i in trip.items if i.id in wanted]
+    if any(i.meal_id for i in moving):
+        raise Invalid("Meal ingredients can't be moved onto a category card")
     rest = [i for i in trip.items if i.id not in wanted]
     if before_id:
         before = _find_item(trip, before_id)
-        if before.category_id != category_id:
+        if before.category_id != category_id or before.meal_id:
             raise Invalid("before_id must be an item in the target category")
         index = rest.index(before)
     else:
-        last = max((n for n, i in enumerate(rest) if i.category_id == category_id), default=len(rest) - 1)
+        last = max(
+            (n for n, i in enumerate(rest) if i.category_id == category_id and i.meal_id is None),
+            default=len(rest) - 1,
+        )
         index = last + 1
     for item in moving:
         item.category_id = category_id
@@ -372,6 +392,8 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
     with db.lock:
         source = _require(db.trips, trip_id, "Trip")
         keep_owners = body.keep_owners and body.keep_members
+        meals = [m.model_copy(update={"id": new_id()}) for m in source.meals]
+        meal_ids = {old.id: new.id for old, new in zip(source.meals, meals, strict=True)}
         items = [
             TripItem(
                 supply_id=i.supply_id,
@@ -385,8 +407,10 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
                 if keep_owners
                 else [],
                 notes=i.notes,
+                meal_id=meal_ids.get(i.meal_id) if i.meal_id else None,
             )
             for i in source.items
+            if i.meal_id is None or i.meal_id in meal_ids
         ]
         trip = Trip(
             display_name=body.display_name,
@@ -394,6 +418,8 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
             member_ids=list(source.member_ids) if body.keep_members else [],
             category_ids=list(source.category_ids),
             items=items,
+            meals=meals,
+            meal_days=source.meal_days,
             template_source_id=source.id,
         )
         return db.trips.save(trip)
@@ -425,7 +451,7 @@ def remove_trip_category(db: Database, trip_id: str, category_id: str) -> Trip:
 
     def apply(trip: Trip) -> None:
         trip.category_ids = [c for c in trip.category_ids if c != category_id]
-        trip.items = [i for i in trip.items if i.category_id != category_id]
+        trip.items = [i for i in trip.items if i.category_id != category_id or i.meal_id]
 
     return _mutate_trip(db, trip_id, apply)
 
@@ -451,7 +477,7 @@ def set_category_packed(db: Database, trip_id: str, category_id: str, packed: bo
     """Pack or unpack every contribution on a card. Unclaimed items stay as they are."""
 
     def apply(trip: Trip) -> None:
-        for item in trip.items:
+        for item in _card_items(trip):
             if item.category_id == category_id:
                 for c in item.contributions:
                     _set_contribution(c, packed=packed)
@@ -540,6 +566,8 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
         if body.category_id:
             _require(db.categories, body.category_id, "Category")
         before = _find_item(trip, body.before_id) if body.before_id else None
+        if before and before.meal_id:
+            raise Invalid("before_id must be an item on a category card")
         if before and body.category_id and before.category_id != body.category_id:
             raise Invalid("before_id must be an item in the target category")
         if body.supply_id:
@@ -558,7 +586,9 @@ def add_item(db: Database, trip_id: str, body: ItemIn) -> Trip:
 
         def apply(trip: Trip) -> None:
             _ensure_category(trip, category_id)
-            existing = next((i for i in trip.items if i.supply_id == supply.id and i.category_id == category_id), None)
+            existing = next(
+                (i for i in _card_items(trip) if i.supply_id == supply.id and i.category_id == category_id), None
+            )
             if existing:
                 if body.owner_id:
                     _upsert_contribution(trip, existing, body.owner_id, claim)
@@ -596,6 +626,8 @@ def update_item(db: Database, trip_id: str, item_id: str, patch: ItemPatch) -> T
             for c in item.contributions:
                 _ensure_member(trip, c.owner_id)
                 _set_contribution(c, status=status, packed=packed)
+            if item.meal_id:
+                return  # an ingredient stays with its meal; no card to move to
             if item.category_id != old_category:
                 _place_items(trip, [item.id], item.category_id, None)  # lands at the end of its new card
             _ensure_category(trip, item.category_id)
@@ -627,7 +659,7 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
             for cid in sset.category_ids:
                 if cid in db.categories:
                     _ensure_category(trip, cid)
-            existing = {(i.supply_id, i.category_id) for i in trip.items}
+            existing = {(i.supply_id, i.category_id) for i in _card_items(trip)}
             for s in sset.supplies:
                 if s.supply_id not in db.supplies or (s.supply_id, s.category_id) in existing:
                     continue
@@ -638,3 +670,185 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
                 existing.add((s.supply_id, cid))
 
         return _mutate_trip(db, trip_id, apply)
+
+
+# --- Meals (library) -----------------------------------------------------------
+
+INGREDIENTS_CATEGORY = "Ingredients"  # default category for supplies first named as ingredients
+
+
+def _ingredient_supply(db: Database, supply_id: str | None, new_name: str | None) -> Supply:
+    if supply_id:
+        return _require(db.supplies, supply_id, "Supply")
+    if new_name and new_name.strip():
+        if existing := _find_by_name(db.supplies, new_name):
+            return find_or_create_supply(db, existing.display_name, None)  # un-archives it
+        return find_or_create_supply(db, new_name, find_or_create_category(db, INGREDIENTS_CATEGORY).id)
+    raise Invalid("supply_id or new_name is required")
+
+
+def _resolve_ingredients(db: Database, specs: list) -> list[MealIngredient]:
+    """Turn ingredient specs into library supplies, merging repeats of the same supply."""
+    merged: dict[str, MealIngredient] = {}
+    for spec in specs:
+        supply = _ingredient_supply(db, spec.supply_id, spec.new_name)
+        if supply.id in merged:
+            merged[supply.id].count += spec.count
+        else:
+            merged[supply.id] = MealIngredient(supply_id=supply.id, count=spec.count)
+    return list(merged.values())
+
+
+def create_meal(db: Database, body: MealIn) -> Meal:
+    with db.lock:
+        ingredients = _resolve_ingredients(db, body.ingredients)
+        return db.meals.save(Meal(display_name=body.display_name, description=body.description, ingredients=ingredients))
+
+
+def update_meal(db: Database, meal_id: str, patch: BaseModel) -> Meal:
+    with db.lock:
+        meal = _require(db.meals, meal_id, "Meal")
+        changes = {k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None}
+        if getattr(patch, "ingredients", None) is not None:
+            changes["ingredients"] = [i.model_dump() for i in _resolve_ingredients(db, patch.ingredients)]
+        return db.meals.save(Meal.model_validate(meal.model_dump() | changes))
+
+
+def delete_meal(db: Database, meal_id: str) -> None:
+    """Delete a library meal. Trips keep their copies; they just lose the link."""
+    with db.lock:
+        _require(db.meals, meal_id, "Meal")
+        for trip in db.trips.all():
+            if any(m.meal_id == meal_id for m in trip.meals):
+
+                def unlink(t: Trip) -> None:
+                    for m in t.meals:
+                        if m.meal_id == meal_id:
+                            m.meal_id = None
+
+                _mutate_trip(db, trip.id, unlink)
+        db.meals.delete(meal_id)
+
+
+# --- Meals (trip) ---------------------------------------------------------------
+
+
+def _find_meal(trip: Trip, trip_meal_id: str) -> TripMeal:
+    meal = next((m for m in trip.meals if m.id == trip_meal_id), None)
+    if meal is None:
+        raise NotFound(f"Meal not found on this trip: {trip_meal_id}")
+    return meal
+
+
+def _ingredient_item(trip: Trip, meal: TripMeal, supply: Supply, count: int | None, per_person: bool | None) -> TripItem:
+    """The meal's item for a supply, created if the meal doesn't have it yet."""
+    existing = next((i for i in trip.items if i.meal_id == meal.id and i.supply_id == supply.id), None)
+    if existing:
+        return existing
+    item = TripItem(
+        supply_id=supply.id,
+        category_id=supply.default_category_id,
+        count=count or 1,
+        per_person=supply.per_person if per_person is None else per_person,
+        meal_id=meal.id,
+    )
+    trip.items.append(item)
+    return item
+
+
+def add_trip_meal(db: Database, trip_id: str, body: TripMealIn) -> Trip:
+    """Put a meal in a day slot, bringing along a library meal's ingredients."""
+    with db.lock:
+        _require(db.trips, trip_id, "Trip")
+        if body.meal_id:
+            library = _require(db.meals, body.meal_id, "Meal")
+        elif body.new_name and body.new_name.strip():
+            library = _find_by_name(db.meals, body.new_name) or db.meals.save(Meal(display_name=body.new_name))
+        else:
+            raise Invalid("meal_id or new_name is required")
+        ingredients = [(db.supplies.get(x.supply_id), x.count) for x in library.ingredients]
+
+        def apply(trip: Trip) -> None:
+            meal = TripMeal(
+                display_name=library.display_name, day=body.day, slot=body.slot, meal_id=library.id, notes=body.notes
+            )
+            trip.meals.append(meal)
+            for supply, count in ingredients:
+                if supply is not None:
+                    _ingredient_item(trip, meal, supply, count, None)
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def update_trip_meal(db: Database, trip_id: str, trip_meal_id: str, patch: TripMealPatch) -> Trip:
+    changes = {k: v for k, v in patch.model_dump(exclude_unset=True).items() if v is not None}
+
+    def apply(trip: Trip) -> None:
+        meal = _find_meal(trip, trip_meal_id)
+        updated = TripMeal.model_validate(meal.model_dump() | changes)
+        trip.meals = [updated if m.id == meal.id else m for m in trip.meals]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def remove_trip_meal(db: Database, trip_id: str, trip_meal_id: str) -> Trip:
+    """Take a meal and its ingredients off the trip. The library meal is unchanged."""
+
+    def apply(trip: Trip) -> None:
+        _find_meal(trip, trip_meal_id)
+        trip.meals = [m for m in trip.meals if m.id != trip_meal_id]
+        trip.items = [i for i in trip.items if i.meal_id != trip_meal_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def add_ingredient(db: Database, trip_id: str, trip_meal_id: str, body: IngredientIn) -> Trip:
+    """Add an ingredient to a trip meal, and to the library meal it is linked to.
+
+    Unknown names become library supplies in the Ingredients category. Adding one the
+    meal already has only adds the owner's claim, if one is given.
+    """
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        meal = _find_meal(trip, trip_meal_id)
+        supply = _ingredient_supply(db, body.supply_id, body.new_name)
+        if body.owner_id:
+            _require(db.users, body.owner_id, "User")
+        library = db.meals.get(meal.meal_id) if meal.meal_id else None
+        if library and not any(x.supply_id == supply.id for x in library.ingredients):
+            entry = MealIngredient(supply_id=supply.id, count=body.count or 1)
+            db.meals.save(library.model_copy(update={"ingredients": [*library.ingredients, entry]}))
+        claim = ContributionPatch(status=body.status)
+
+        def apply(trip: Trip) -> None:
+            item = _ingredient_item(trip, _find_meal(trip, trip_meal_id), supply, body.count, body.per_person)
+            if body.owner_id:
+                _upsert_contribution(trip, item, body.owner_id, claim)
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def save_trip_meal_to_library(db: Database, trip_id: str, trip_meal_id: str) -> Meal:
+    """Make the library meal match this trip meal's name and ingredients.
+
+    Creates the library meal when the trip meal isn't linked to one (or it was deleted).
+    """
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        meal = _find_meal(trip, trip_meal_id)
+        ingredients = [
+            MealIngredient(supply_id=i.supply_id, count=i.count) for i in trip.items if i.meal_id == meal.id
+        ]
+        library = db.meals.get(meal.meal_id) if meal.meal_id else None
+        if library is None:
+            library = Meal(display_name=meal.display_name)
+        library = db.meals.save(
+            library.model_copy(update={"display_name": meal.display_name, "ingredients": ingredients})
+        )
+        if meal.meal_id != library.id:
+
+            def link(t: Trip) -> None:
+                _find_meal(t, trip_meal_id).meal_id = library.id
+
+            _mutate_trip(db, trip_id, link)
+        return library
