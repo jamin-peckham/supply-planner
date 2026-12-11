@@ -8,7 +8,7 @@
 // this trip yet, with one tap to add each (or all), and ✕ to skip it for this trip.
 // Items that were forgotten before carry a small flag.
 import { api } from './api.js';
-import { store } from './store.js';
+import { store, visibleItems } from './store.js';
 import { esc, initials, storage, toast } from './ui.js';
 
 const openKey = (tripId) => `forgotOpen:${tripId}`;
@@ -42,7 +42,7 @@ const tripList = (trips) => trips.map((t) => t.display_name).join(', ');
 
 /** Supplies forgotten on other trips that aren't on this one and weren't skipped. */
 export function reminders(trip) {
-  const onTrip = new Set(trip.items.map((i) => i.supply_id));
+  const onTrip = new Set(visibleItems(trip).map((i) => i.supply_id));
   const skipped = new Set(trip.skipped_reminders ?? []);
   return [...forgottenElsewhere(trip.id)]
     .map(([id, trips]) => ({ supply: store.maps.supplies.get(id), trips }))

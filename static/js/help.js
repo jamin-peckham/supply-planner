@@ -21,6 +21,14 @@ const PAGES = [
       </ol>
       <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you.</p>`,
   },
+  {
+    title: 'Just for me',
+    html: `<p class="mb-2"><i class="bi bi-lock-fill"></i> <strong>Personal items</strong> are only on your list: nobody else sees them,
+        and they don't count toward the group's progress.</p>
+      <p class="mb-2">Turn <strong>Mine</strong> on and anything you add goes on your own list.
+        Or pick <em>Just for me</em> on an item's menu, or <em>Just me</em> on a selection.</p>
+      <p class="help-foot">Pick yourself under “I am” first. <em>Share with the group</em> puts an item back on the shared list.</p>`,
+  },
 ];
 
 let open = session.get('helpOpen', false) === true;

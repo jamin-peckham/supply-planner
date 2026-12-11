@@ -225,6 +225,10 @@ export const store = {
 // An item needs `count` (or one per member when per_person); contributions say who
 // brings how many, each with its own status and packed flag.
 
+/** The items someone sees: everything shared, plus their own personal items. */
+export const visibleItems = (trip, userId = store.currentUserId) =>
+  trip.items.filter((i) => !i.personal_to || i.personal_to === userId);
+
 export const target = (trip, item) => (item.per_person ? trip.member_ids.length : item.count);
 export const covered = (item) => item.contributions.reduce((n, c) => n + c.count, 0);
 export const isShort = (trip, item) => covered(item) < target(trip, item);

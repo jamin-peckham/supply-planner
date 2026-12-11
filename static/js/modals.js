@@ -436,21 +436,34 @@ function contributionsField(trip, initial) {
 
 export function editItem(trip, item) {
   const members = trip.member_ids.length;
+  const me = store.currentUserId;
+  const personal = !!item.personal_to;
+  // Only an item nobody else is bringing can be made yours alone.
+  const canBePersonal = personal || (me && item.contributions.every((c) => c.owner_id === me));
   return formModal({
     title: store.name('supplies', item.supply_id),
-    size: 'modal-lg',
+    size: personal ? undefined : 'modal-lg',
     fields: [
-      { name: 'count', label: 'How many are needed', type: 'number', min: 1, value: item.count, required: true },
-      {
-        name: 'per_person',
-        label: `One per person instead (${members} member${members === 1 ? '' : 's'})`,
-        type: 'checkbox',
-        value: item.per_person,
-      },
-      contributionsField(trip, item.contributions),
+      { name: 'count', label: personal ? 'How many you’re bringing' : 'How many are needed', type: 'number', min: 1, value: item.count, required: true },
+      ...(canBePersonal ? [{ name: 'personal', label: 'Just for me (nobody else sees it)', type: 'checkbox', value: personal }] : []),
+      // A personal item is always one person's, with a fixed count.
+      ...(personal
+        ? []
+        : [
+            {
+              name: 'per_person',
+              label: `One per person instead (${members} member${members === 1 ? '' : 's'})`,
+              type: 'checkbox',
+              value: item.per_person,
+            },
+            contributionsField(trip, item.contributions),
+          ]),
       { name: 'category_id', label: 'Category', type: 'select', options: categoryOptions(), value: item.category_id },
       { name: 'notes', label: 'Notes', type: 'textarea', value: item.notes ?? '' },
     ],
-    onSubmit: (v) => api.patch(`/trips/${trip.id}/items/${item.id}`, v),
+    onSubmit: ({ personal: wantPersonal, ...v }) => {
+      if (canBePersonal && wantPersonal !== personal) v.personal_to = wantPersonal ? item.personal_to ?? me : null;
+      return api.patch(`/trips/${trip.id}/items/${item.id}`, v);
+    },
   });
 }

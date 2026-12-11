@@ -1,6 +1,7 @@
 // Operations shared by the sidebar and the board: create, edit, remove and
 // "add to trip" for every library object type.
 import { api } from './api.js';
+import { mineFilterOn } from './board.js';
 import * as modals from './modals.js';
 import { store } from './store.js';
 import { toast } from './ui.js';
@@ -77,7 +78,7 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
       break;
     case 'supply': {
       const before = new Set(trip.items.filter((i) => i.supply_id === id).map((i) => i.id));
-      updated = await api.post(`${base}/items`, { supply_id: id, category_id: categoryId ?? null, before_id: beforeId ?? null });
+      updated = await api.post(`${base}/items`, { supply_id: id, category_id: categoryId ?? null, before_id: beforeId ?? null, ...personalAdd() });
       // Adding a supply that's already on the card raises its count instead of adding a row.
       const again = updated.items.find((i) => i.supply_id === id && before.has(i.id) && !i.per_person && i.count !== trip.items.find((o) => o.id === i.id).count);
       if (again) toast(`${store.name('supplies', id)}: now ${again.count} needed.`, 'success');
@@ -99,6 +100,9 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
   }
   store.setTrip(updated);
 }
+
+/** In the Mine view, what you add goes on your own list (only you see it). */
+export const personalAdd = () => (mineFilterOn() ? { owner_id: store.currentUserId, personal: true } : {});
 
 /** Run a trip mutation and push the returned trip into the store. */
 export async function tripCall(method, path, body) {
