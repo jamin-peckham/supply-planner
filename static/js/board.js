@@ -11,7 +11,7 @@ import { dropZone, makeDraggable, mark } from './dnd.js';
 import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
-import { contributionOf, covered, isPacked, isShort, openSlots, store, target, visibleItems } from './store.js';
+import { contributionOf, covered, isPacked, isShort, openSlots, store, supplyByName, target, visibleItems, visibleSupplies } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
 import { esc, initials, storage, toast } from './ui.js';
 
@@ -274,7 +274,7 @@ function cardHtml(trip, categoryId) {
 
 /** Autocomplete for a card's quick-add: library supplies whose default category is this one. */
 function supplyOptions(categoryId) {
-  return store.supplies
+  return visibleSupplies()
     .filter((s) => !s.archived && s.default_category_id === categoryId)
     .map((s) => `<option value="${esc(s.display_name)}"></option>`)
     .join('');
@@ -598,7 +598,7 @@ async function quickAdd(form) {
   const name = input.value.trim();
   if (!name) return;
   const categoryId = form.closest('.cat-card').dataset.categoryId;
-  const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
+  const match = supplyByName(name);
   input.value = '';
   const body = match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId };
   await tripCall('post', '/items', { ...body, ...personalAdd() });

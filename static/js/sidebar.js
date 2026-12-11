@@ -5,7 +5,7 @@
 import { addToTrip, createEntity, editEntity, entityMenu } from './actions.js';
 import { showContextMenu } from './contextMenu.js';
 import { makeDraggable } from './dnd.js';
-import { store, UNCATEGORIZED_ID, visibleItems } from './store.js';
+import { store, UNCATEGORIZED_ID, visibleItems, visibleSupplies } from './store.js';
 import { esc, storage } from './ui.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -39,7 +39,7 @@ const SECTIONS = [
     title: 'Categories & Supplies',
     icon: 'bi-tags',
     list: (s) => s.categories,
-    count: (s) => s.supplies.filter((x) => !x.archived).length,
+    count: () => visibleSupplies().filter((x) => !x.archived).length,
     countTitle: 'Supplies',
     tree: true,
     create: [
@@ -101,7 +101,9 @@ function entryHtml(section, obj, sub = section.subtitle(obj), tag = 'li') {
   return `<${tag} class="lib-entry${active ? ' active' : ''}${used ? ' in-trip' : ''}" tabindex="0" draggable="true"
       data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ` title="${section.type === 'supply' ? 'Already in this trip. Add it again to raise the count.' : 'Already in this trip'}"` : ''}>
     <div class="lib-entry-text">
-      <span class="lib-entry-name">${esc(obj.display_name)}${me ? ' <i class="bi bi-person-check text-primary" title="You"></i>' : ''}</span>
+      <span class="lib-entry-name">${esc(obj.display_name)}${me ? ' <i class="bi bi-person-check text-primary" title="You"></i>' : ''}${
+        obj.personal_to ? ' <i class="bi bi-lock-fill item-personal" title="Just for you: nobody else sees this supply" aria-label="Just for you"></i>' : ''
+      }</span>
       ${sub ? `<small class="lib-entry-sub">${esc(sub)}</small>` : ''}
     </div>
     <button type="button" class="btn btn-icon" data-act="add" title="${esc(section.addTitle)}" aria-label="${esc(section.addTitle)}">
@@ -113,7 +115,7 @@ function entryHtml(section, obj, sub = section.subtitle(obj), tag = 'li') {
 // the category shows all its supplies; otherwise only matching supplies are shown.
 function treeHtml(section, q) {
   const groups = new Map(store.categories.map((c) => [c.id, []]));
-  for (const sup of store.supplies) {
+  for (const sup of visibleSupplies()) {
     if (sup.archived) continue;
     (groups.get(sup.default_category_id) ?? groups.get(UNCATEGORIZED_ID))?.push(sup);
   }

@@ -38,6 +38,7 @@ from .models import (
     MealSlot,
     Status,
     SupplyIn,
+    SupplyPatch,
     Trip,
     TripIn,
     TripItem,
@@ -53,12 +54,15 @@ composed into trips. Each trip item is a library supply with a target count (or 
 member when per_person) and contributions: who brings how many, each with its own status
 (needed = still to buy, owned) and packed flag. Several people can share one item, e.g.
 Alice brings 4 of 6 water jugs and Bob 2. A personal item (personal_to) is one person's
-own, shown only to them in the app; the rest of the list is shared. Refer to anything by display name or id. Typical flow:
+own, shown only to them in the app; the rest of the list is shared. Library supplies can be
+personal too (personal_to): only their owner sees them, and adding one to a trip always makes
+it that person's own item. Refer to anything by display name or id. Typical flow:
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
 supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought;
 get_forgotten shows the log and reminders, skip_reminders silences one. Pass viewer to get_trip /
-trip_gaps to see a trip as one person does (without other people's personal items).
+trip_gaps / search_library to see things as one person does (without other people's personal
+items and supplies).
 Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
 and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
 ("missing") ingredients; add_meals and check_ingredients change them.
@@ -351,14 +355,19 @@ def get_meals(trip: str, only_missing: bool = False, owner: str | None = None) -
 @mcp.tool(annotations=READ)
 @_tool_errors
 def search_library(
-    kind: Literal["users", "categories", "supplies", "standard_sets", "meals"], query: str = ""
+    kind: Literal["users", "categories", "supplies", "standard_sets", "meals"],
+    query: str = "",
+    viewer: str | None = None,
 ) -> list[dict[str, Any]]:
     """Search the reusable library. Empty query lists everything of that kind.
 
     Reuse existing supplies, standard sets and meals before inventing new ones.
+    viewer: see the library as this person does (name or id): other people's personal
+    supplies are left out. Personal supplies are marked with personal_to.
     """
     db = get_db()
     key = query.strip().casefold()
+    viewer_id = _user_id(db, viewer)
 
     def hit(name: str) -> bool:
         return key in name.casefold()
@@ -375,10 +384,11 @@ def search_library(
                 "default_category": _name(db.categories, s.default_category_id),
                 "default_count": s.default_count,
                 **({"per_person": True} if s.per_person else {}),
+                **({"personal_to": _name(db.users, s.personal_to)} if s.personal_to else {}),
                 **({"notes": s.notes} if s.notes else {}),
             }
             for s in db.supplies.all()
-            if not s.archived and hit(s.display_name)
+            if not s.archived and hit(s.display_name) and (viewer is None or svc.visible_to(s, viewer_id))
         ]
     if kind == "meals":
         return [
@@ -448,7 +458,7 @@ def trip_gaps(trip: str, viewer: str | None = None) -> dict[str, Any]:
         "unpacked": unpacked,
         "empty_categories": [_name(db.categories, c) for c in t.category_ids if not any(i.category_id == c for i in t.items)],
         "bringing_by_person": by_person,
-        "forgotten_before": [s.display_name for s in svc.reminders(db, t.id)],
+        "forgotten_before": [s.display_name for s in svc.reminders(db, t.id, _user_id(db, viewer))],
         "missing_ingredients": [
             f"{x['ingredient']}{f' ({x['amount']})' if x.get('amount') else ''} — {x['meal']}, day {x['day']} {x['slot']}"
             f"{f' ({x['owner']})' if x['owner'] else ''}"
@@ -700,15 +710,17 @@ def remove_category_from_trip(trip: str, category: str) -> dict[str, Any]:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-def get_forgotten(trip: str) -> dict[str, Any]:
+def get_forgotten(trip: str, viewer: str | None = None) -> dict[str, Any]:
     """What did I forget? on a trip.
 
     logged: what people said they forgot on this trip (who, when).
     reminders: supplies forgotten on other trips that aren't on this one, with those trips.
     skipped: reminders this trip chose to ignore (skip_reminders undoes that).
+    viewer: leave other people's personal supplies out of reminders (name or id).
     """
     db = get_db()
     t = _trip(db, trip)
+    viewer_id = _user_id(db, viewer)
     elsewhere = svc.forgotten_elsewhere(db, t.id)
     return {
         "trip": t.display_name,
@@ -723,7 +735,7 @@ def get_forgotten(trip: str) -> dict[str, Any]:
         ],
         "reminders": [
             {"name": s.display_name, "forgotten_on": [x.display_name for x in elsewhere.get(s.id, [])]}
-            for s in svc.reminders(db, t.id)
+            for s in svc.reminders(db, t.id, viewer_id)
         ],
         "skipped": [_name(db.supplies, sid) for sid in t.skipped_reminders],
     }
@@ -832,19 +844,84 @@ def create_user(name: str, email: str = "") -> dict[str, Any]:
 @mcp.tool(annotations=WRITE)
 @_tool_errors
 def create_supply(
-    name: str, default_category: str | None = None, default_count: int = 1, per_person: bool = False, notes: str = ""
+    name: str,
+    default_category: str | None = None,
+    default_count: int = 1,
+    per_person: bool = False,
+    notes: str = "",
+    personal_to: str | None = None,
 ) -> dict[str, Any]:
     """Add a reusable supply to the library (category created if new). Returns the existing one if the name is taken.
 
     per_person: trips need one per member (sleeping bag, headlamp) instead of default_count.
+    personal_to: make it this person's own supply (name or id): only they see it in the
+    library, and adding it to a trip makes it their own item there.
     """
     db = get_db()
     with db.lock:
-        if existing := next((s for s in db.supplies.all() if s.display_name.casefold() == name.strip().casefold()), None):
-            return {"id": existing.id, "name": existing.display_name, "already_existed": True}
+        owner_id = _user_id(db, personal_to)
+        key = name.strip().casefold()
+        same = [s for s in db.supplies.all() if s.display_name.casefold() == key and svc.visible_to(s, owner_id)]
+        # A personal supply may share its name with a shared one, but not with the owner's other supplies.
+        if existing := next((s for s in same if not owner_id or s.personal_to == owner_id), None):
+            return {"id": existing.id, "name": existing.display_name, "already_existed": True, **_supply_owner(db, existing)}
         cid = _category_id(db, default_category) if default_category else UNCATEGORIZED_ID
-        s = svc.create_supply(db, SupplyIn(display_name=name, default_category_id=cid, default_count=default_count, per_person=per_person, notes=notes))
-        return {"id": s.id, "name": s.display_name, "default_category": _name(db.categories, cid)}
+        s = svc.create_supply(
+            db,
+            SupplyIn(
+                display_name=name,
+                default_category_id=cid,
+                default_count=default_count,
+                per_person=per_person,
+                notes=notes,
+                personal_to=owner_id,
+            ),
+        )
+        return {"id": s.id, "name": s.display_name, "default_category": _name(db.categories, cid), **_supply_owner(db, s)}
+
+
+def _supply_owner(db: Database, s: Any) -> dict[str, Any]:
+    return {"personal_to": _name(db.users, s.personal_to)} if s.personal_to else {}
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_supply(
+    supply: str,
+    name: str | None = None,
+    default_category: str | None = None,
+    default_count: int | None = None,
+    per_person: bool | None = None,
+    notes: str | None = None,
+    personal_to: str | None = None,
+) -> dict[str, Any]:
+    """Change a library supply's name or defaults, or who it belongs to (name or id).
+
+    personal_to: make it this person's own supply, hidden from everyone else's library;
+    "" shares it with everyone again. Items already on trips are left as they are.
+    """
+    db = get_db()
+    with db.lock:
+        s = _resolve(db.supplies, supply, "supply")
+        patch: dict[str, Any] = {
+            k: v
+            for k, v in {"display_name": name, "default_count": default_count, "per_person": per_person, "notes": notes}.items()
+            if v is not None
+        }
+        if default_category is not None:
+            patch["default_category_id"] = _category_id(db, default_category)
+        if personal_to is not None:
+            patch["personal_to"] = _user_id(db, personal_to)
+        s = svc.update_supply(db, s.id, SupplyPatch(**patch))
+        return {
+            "id": s.id,
+            "name": s.display_name,
+            "default_category": _name(db.categories, s.default_category_id),
+            "default_count": s.default_count,
+            **({"per_person": True} if s.per_person else {}),
+            **_supply_owner(db, s),
+            **({"notes": s.notes} if s.notes else {}),
+        }
 
 
 @mcp.tool(annotations=WRITE)
