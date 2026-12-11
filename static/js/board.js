@@ -8,6 +8,7 @@ import { addToTrip, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
+import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, target } from './store.js';
 import { esc, initials, storage, toast } from './ui.js';
@@ -130,6 +131,7 @@ function headerHtml(trip) {
       </div>
       <span class="small text-nowrap"><strong>${packed}</strong>/${total} packed</span>
       <span class="badge text-bg-warning-subtle border border-warning-subtle text-warning-emphasis">${needed} needed</span>
+      ${toggleButtonHtml(trip)}
       ${filterBarHtml()}
     </div>
   </header>`;
@@ -211,6 +213,7 @@ function itemHtml(trip, item) {
     ${GRIP}
     <input class="form-check-input mt-0" type="checkbox" data-act="select-item" aria-label="Select ${esc(name)}">
     <span class="item-name" title="${esc(item.notes || name)}">${esc(name)}</span>
+    ${itemFlagHtml(trip, item)}
     ${fraction}
     ${chipsHtml(trip, item)}
     <button type="button" class="btn btn-icon" data-act="remove-item" title="Remove from trip" aria-label="Remove ${esc(name)}"><i class="bi bi-x-lg"></i></button>
@@ -236,7 +239,7 @@ function cardHtml(trip, categoryId) {
       <button type="button" class="btn btn-icon" data-act="remove-cat" title="Remove from trip" aria-label="Remove ${esc(name)} from trip"><i class="bi bi-x-lg"></i></button>
     </div>
     <ul class="items">${body}</ul>
-    <form class="quick-add" data-act="quick-add">
+    <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="Add supply…" aria-label="Add supply to ${esc(name)}">
       <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
     </form>
@@ -254,6 +257,7 @@ function supplyOptions(categoryId) {
 function tripHtml(trip) {
   const cards = trip.category_ids.map((c) => cardHtml(trip, c)).join('');
   return `${headerHtml(trip)}
+    ${forgotHtml(trip)}
     <div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>
@@ -455,10 +459,8 @@ export function renderBoard() {
   const root = board();
   // Keep focus and text in a quick-add box across background re-renders.
   const active = document.activeElement;
-  const keep =
-    active?.closest?.('.quick-add') && root.contains(active)
-      ? { cat: active.closest('.cat-card').dataset.categoryId, value: active.value, pos: active.selectionStart }
-      : null;
+  const focusKey = root.contains(active) && active.matches('input') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
+  const keep = focusKey ? { key: focusKey, value: active.value, pos: active.selectionStart } : null;
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
@@ -488,7 +490,7 @@ export function renderBoard() {
   syncSelection();
 
   if (keep) {
-    const input = root.querySelector(`.cat-card[data-category-id="${keep.cat}"] .quick-add input`);
+    const input = root.querySelector(`[data-focus-key="${keep.key}"] input`);
     if (input) {
       input.value = keep.value;
       input.focus({ preventScroll: true });
@@ -585,6 +587,7 @@ function tripMenu(anchor) {
     { label: reordering ? 'Done reordering' : 'Reorder', icon: 'bi-arrow-down-up', action: () => setReordering(!reordering) },
     { label: 'Use as template…', icon: 'bi-copy', action: () => cloneFrom(trip) },
     { label: 'Save as standard set…', icon: 'bi-collection', action: () => saveAsSet(trip) },
+    { label: 'What did I forget?…', icon: 'bi-patch-question', action: openForgot },
     { label: 'Close trip', icon: 'bi-x-circle', action: () => store.openTrip(null) },
     'divider',
     { label: 'Delete trip…', icon: 'bi-trash', danger: true, action: () => removeEntity('trip', trip.id) },
@@ -664,9 +667,18 @@ function itemMenu(e, item) {
       action: () => tripCall('patch', `/items/${item.id}`, { per_person: !item.per_person }),
     },
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
+    forgotItemAction(item),
     'divider',
     { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => tripCall('del', `/items/${item.id}`) },
   ]);
+}
+
+/** "I forgot this": log an item that was on the list but didn't make it (or undo that). */
+function forgotItemAction(item) {
+  const entry = entryFor(store.trip, item.supply_id);
+  return entry
+    ? { label: 'Not forgotten after all', icon: 'bi-patch-check', action: () => tripCall('del', `/forgotten/${entry.id}`) }
+    : { label: 'I forgot this', icon: 'bi-patch-question', action: () => logForgotten({ supply_id: item.supply_id }) };
 }
 
 function cardMenu(e, categoryId) {
@@ -699,6 +711,7 @@ export function initBoard() {
       return;
     }
     const act = el.dataset.act;
+    if (handleForgotAction(act, el)) return;
     const itemEl = el.closest('.item');
     const cardEl = el.closest('.cat-card');
     switch (act) {
@@ -778,6 +791,10 @@ export function initBoard() {
     else if (reordering) setReordering(false);
   }, true); // capture: run before the context menu closes itself on the same Escape
   root.addEventListener('submit', (e) => {
+    if (e.target.closest('.forgot-add')) {
+      e.preventDefault();
+      return submitForgot(e.target.closest('.forgot-add'));
+    }
     const form = e.target.closest('.quick-add');
     if (!form) return;
     e.preventDefault();

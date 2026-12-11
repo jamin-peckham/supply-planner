@@ -7,10 +7,12 @@ from ..models import (
     CategoryMoveIn,
     CloneIn,
     ContributionPatch,
+    ForgottenIn,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
     PackedIn,
+    ReminderIn,
     Supply,
     Trip,
     TripCategoryIn,
@@ -125,3 +127,26 @@ def remove_contribution(trip_id: str, item_id: str, user_id: str) -> Trip:
 @router.post("/{trip_id}/apply-set/{set_id}")
 def apply_set(trip_id: str, set_id: str) -> Trip:
     return svc.apply_standard_set(get_db(), trip_id, set_id)
+
+
+@router.post("/{trip_id}/forgotten")
+def log_forgotten(trip_id: str, body: ForgottenIn) -> Trip:
+    """What did I forget? Record a supply someone wished they had on this trip."""
+    return svc.log_forgotten(get_db(), trip_id, body)
+
+
+@router.delete("/{trip_id}/forgotten/{entry_id}")
+def remove_forgotten(trip_id: str, entry_id: str) -> Trip:
+    return svc.remove_forgotten(get_db(), trip_id, entry_id)
+
+
+@router.get("/{trip_id}/reminders")
+def reminders(trip_id: str) -> list[Supply]:
+    """Supplies forgotten on other trips that aren't on this one yet."""
+    return svc.reminders(get_db(), trip_id)
+
+
+@router.put("/{trip_id}/reminders")
+def skip_reminder(trip_id: str, body: ReminderIn) -> Trip:
+    """Stop (skipped=true) or resume reminding this trip about a supply."""
+    return svc.skip_reminder(get_db(), trip_id, body.supply_id, body.skipped)
