@@ -287,6 +287,101 @@ body {
   height: 0.6rem;
 }
 
+/* Help: a paged panel at the bottom of the trip header, with full-height arrows. */
+.trip-help {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.trip-help[hidden] {
+  display: none;
+}
+
+.help-nav {
+  flex: none;
+  width: 2.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--sp-radius);
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-body-color);
+}
+
+.help-nav:hover:not(:disabled) {
+  background: var(--bs-secondary-bg);
+}
+
+.help-nav:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.help-nav:disabled {
+  color: var(--bs-tertiary-color);
+  opacity: 0.6;
+}
+
+.help-page {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.help-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+
+.help-count {
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+}
+
+.help-foot {
+  margin: 0.5rem 0 0;
+  color: var(--bs-secondary-color);
+}
+
+.help-states {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.5rem 1rem;
+  line-height: 1.25;
+}
+
+.help-states li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.help-swatch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  min-width: 3.5rem;
+}
+
+.chip.is-sample {
+  cursor: default;
+}
+
+.chip.is-sample:hover {
+  filter: none;
+}
+
 .board-filters {
   display: flex;
   flex-wrap: wrap;

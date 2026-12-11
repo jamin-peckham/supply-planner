@@ -24,20 +24,26 @@ export function toast(message, variant = 'secondary') {
   t.show();
 }
 
-export const storage = {
-  get(key, fallback = null) {
-    try {
-      const raw = localStorage.getItem(`supply-planner:${key}`);
-      return raw === null ? fallback : JSON.parse(raw);
-    } catch {
-      return fallback;
-    }
-  },
-  set(key, value) {
-    try {
-      localStorage.setItem(`supply-planner:${key}`, JSON.stringify(value));
-    } catch {
-      /* storage unavailable: preference just isn't remembered */
-    }
-  },
-};
+// Preferences: storage keeps them across visits, session only for this tab's session.
+function prefs(area) {
+  return {
+    get(key, fallback = null) {
+      try {
+        const raw = area().getItem(`supply-planner:${key}`);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch {
+        return fallback;
+      }
+    },
+    set(key, value) {
+      try {
+        area().setItem(`supply-planner:${key}`, JSON.stringify(value));
+      } catch {
+        /* storage unavailable: preference just isn't remembered */
+      }
+    },
+  };
+}
+
+export const storage = prefs(() => localStorage);
+export const session = prefs(() => sessionStorage);
