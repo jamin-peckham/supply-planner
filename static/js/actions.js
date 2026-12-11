@@ -75,9 +75,14 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
     case 'category':
       updated = await api.post(`${base}/categories`, { category_id: id });
       break;
-    case 'supply':
+    case 'supply': {
+      const before = new Set(trip.items.filter((i) => i.supply_id === id).map((i) => i.id));
       updated = await api.post(`${base}/items`, { supply_id: id, category_id: categoryId ?? null, before_id: beforeId ?? null });
+      // Adding a supply that's already on the card raises its count instead of adding a row.
+      const again = updated.items.find((i) => i.supply_id === id && before.has(i.id) && !i.per_person && i.count !== trip.items.find((o) => o.id === i.id).count);
+      if (again) toast(`${store.name('supplies', id)}: now ${again.count} needed.`, 'success');
       break;
+    }
     case 'set':
       updated = await api.post(`${base}/apply-set/${id}`);
       toast(`Applied “${store.name('sets', id)}”.`, 'success');

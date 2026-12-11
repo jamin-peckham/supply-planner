@@ -99,7 +99,7 @@ function entryHtml(section, obj, sub = section.subtitle(obj), tag = 'li') {
   const me = section.type === 'user' && s.currentUserId === obj.id;
   const used = !!inTrip[section.type]?.has(obj.id);
   return `<${tag} class="lib-entry${active ? ' active' : ''}${used ? ' in-trip' : ''}" tabindex="0" draggable="true"
-      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ' title="Already in this trip"' : ''}>
+      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ` title="${section.type === 'supply' ? 'Already in this trip. Add it again to raise the count.' : 'Already in this trip'}"` : ''}>
     <div class="lib-entry-text">
       <span class="lib-entry-name">${esc(obj.display_name)}${me ? ' <i class="bi bi-person-check text-primary" title="You"></i>' : ''}</span>
       ${sub ? `<small class="lib-entry-sub">${esc(sub)}</small>` : ''}

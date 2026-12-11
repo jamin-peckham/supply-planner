@@ -468,8 +468,9 @@ def add_categories(trip: str, categories: list[str]) -> dict[str, Any]:
 def add_items(trip: str, items: list[ItemSpec]) -> dict[str, Any]:
     """Add supplies to a trip in bulk. Unknown supplies and categories are added to the library.
 
-    A supply appears once per category. Adding it again with an owner adds that person's
-    claim to the existing item (raising its count if needed) instead of a second row.
+    A supply appears once per category. Adding it again raises the existing item's count
+    by `count` (default: the supply's default count) instead of making a second row; with
+    an owner, that person's claim grows by the same amount.
     """
     db = get_db()
     with db.lock:
