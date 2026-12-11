@@ -1,6 +1,6 @@
 """CRUD endpoints for library objects: users, categories, supplies, standard sets."""
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from .. import services as svc
 from ..models import (
@@ -23,9 +23,13 @@ router = APIRouter(prefix="/api")
 
 
 @router.get("/revision")
-def revision() -> dict[str, int]:
-    """Changes on any save/delete; clients poll this to know when to refetch."""
-    return {"revision": get_db().revision}
+def revision(response: Response) -> dict:
+    """What changed, cheaply: clients poll this and refetch only the stale parts.
+
+    `revision` changes on any save/delete, `kinds` per collection and `trips` per trip.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return get_db().revisions()
 
 
 # --- Users -------------------------------------------------------------------

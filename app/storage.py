@@ -19,16 +19,23 @@ from .models import UNCATEGORIZED_ID, Category, StandardSet, Supply, Trip, User
 
 
 class Repository[T: BaseModel]:
-    def __init__(self, root: Path, kind: str, model: type[T], on_change: Callable[[], None]):
+    def __init__(
+        self, root: Path, kind: str, model: type[T], on_change: Callable[[], int], revision: int
+    ):
         self.dir = root / kind
         self.model = model
         self._on_change = on_change
         self.dir.mkdir(parents=True, exist_ok=True)
         self._items: dict[str, T] = {}
+        # Revision stamps: the database revision of this kind's last save/delete, and of
+        # each object's last save. Clients compare them to refetch only what changed.
+        self.revision = revision
+        self.revisions: dict[str, int] = {}
         for path in sorted(self.dir.glob("*.yaml")):
             with path.open(encoding="utf-8") as f:
                 obj = model.model_validate(yaml.safe_load(f) or {})
             self._items[obj.id] = obj
+            self.revisions[obj.id] = revision
 
     def all(self) -> list[T]:
         return sorted(self._items.values(), key=lambda o: o.display_name.casefold())
@@ -50,13 +57,14 @@ class Repository[T: BaseModel]:
             Path(tmp).unlink(missing_ok=True)
             raise
         self._items[obj.id] = obj
-        self._on_change()
+        self.revision = self.revisions[obj.id] = self._on_change()
         return obj
 
     def delete(self, obj_id: str) -> None:
         self._items.pop(obj_id, None)
+        self.revisions.pop(obj_id, None)
         (self.dir / f"{obj_id}.yaml").unlink(missing_ok=True)
-        self._on_change()
+        self.revision = self._on_change()
 
 
 class Database:
@@ -66,18 +74,37 @@ class Database:
         # Bumped on every save/delete; clients poll it to know when to refetch.
         # Seeded from the clock so a restart never repeats a value a client has seen.
         self.revision = time.time_ns() // 1_000_000  # ms: stays within JS safe-integer range
-        self.users = Repository(root, "users", User, self._bump)
-        self.categories = Repository(root, "categories", Category, self._bump)
-        self.supplies = Repository(root, "supplies", Supply, self._bump)
-        self.standard_sets = Repository(root, "standard_sets", StandardSet, self._bump)
-        self.trips = Repository(root, "trips", Trip, self._bump)
+        self.users = Repository(root, "users", User, self._bump, self.revision)
+        self.categories = Repository(root, "categories", Category, self._bump, self.revision)
+        self.supplies = Repository(root, "supplies", Supply, self._bump, self.revision)
+        self.standard_sets = Repository(
+            root, "standard_sets", StandardSet, self._bump, self.revision
+        )
+        self.trips = Repository(root, "trips", Trip, self._bump, self.revision)
         if UNCATEGORIZED_ID not in self.categories:
             self.categories.save(
                 Category(id=UNCATEGORIZED_ID, display_name="Uncategorized", builtin=True)
             )
 
-    def _bump(self) -> None:
+    def _bump(self) -> int:
         self.revision += 1
+        return self.revision
+
+    def revisions(self) -> dict:
+        """Global revision, per-kind revisions and per-trip revisions, for cheap polling."""
+        with self.lock:
+            kinds = {
+                "users": self.users,
+                "categories": self.categories,
+                "supplies": self.supplies,
+                "standard_sets": self.standard_sets,
+                "trips": self.trips,
+            }
+            return {
+                "revision": self.revision,
+                "kinds": {name: repo.revision for name, repo in kinds.items()},
+                "trips": dict(self.trips.revisions),
+            }
 
 
 _db: Database | None = None

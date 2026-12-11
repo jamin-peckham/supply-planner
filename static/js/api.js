@@ -1,7 +1,7 @@
-// Thin fetch wrapper around the JSON API. Errors surface as toasts.
+// Thin fetch wrapper around the JSON API. Errors surface as toasts (unless quiet).
 import { toast } from './ui.js';
 
-async function request(method, path, body) {
+async function request(method, path, body, { quiet = false } = {}) {
   const opts = { method, headers: {} };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -15,14 +15,14 @@ async function request(method, path, body) {
     const message = Array.isArray(detail)
       ? detail.map((d) => `${(d.loc || []).slice(1).join('.')}: ${d.msg}`).join('; ')
       : detail || `${res.status} ${res.statusText}`;
-    toast(message, 'danger');
+    if (!quiet) toast(message, 'danger');
     throw new Error(message);
   }
   return data;
 }
 
 export const api = {
-  get: (path) => request('GET', path),
+  get: (path, opts) => request('GET', path, undefined, opts), // opts.quiet: no error toast
   post: (path, body = {}) => request('POST', path, body),
   put: (path, body = {}) => request('PUT', path, body),
   patch: (path, body) => request('PATCH', path, body),
