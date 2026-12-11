@@ -68,12 +68,25 @@ const expanded = storage.get('sidebarExpanded', { trip: true, category: true });
 const collapsedCats = new Set(storage.get('sidebarCollapsedCategories', []));
 const filters = {};
 
+// Ids of library objects the open trip already uses, so the sidebar can grey them out.
+// Entries stay usable: a supply can sit on more than one card.
+let inTrip = { user: new Set(), category: new Set(), supply: new Set() };
+
+function computeInTrip(trip) {
+  return {
+    user: new Set(trip?.member_ids ?? []),
+    category: new Set(trip?.category_ids ?? []),
+    supply: new Set((trip?.items ?? []).map((i) => i.supply_id)),
+  };
+}
+
 function entryHtml(section, obj, sub = section.subtitle(obj), tag = 'li') {
   const s = store;
   const active = section.type === 'trip' && s.trip?.id === obj.id;
   const me = section.type === 'user' && s.currentUserId === obj.id;
-  return `<${tag} class="lib-entry${active ? ' active' : ''}" tabindex="0" draggable="true"
-      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}">
+  const used = !!inTrip[section.type]?.has(obj.id);
+  return `<${tag} class="lib-entry${active ? ' active' : ''}${used ? ' in-trip' : ''}" tabindex="0" draggable="true"
+      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ' title="Already in this trip"' : ''}>
     <div class="lib-entry-text">
       <span class="lib-entry-name">${esc(obj.display_name)}${me ? ' <i class="bi bi-person-check text-primary" title="You"></i>' : ''}</span>
       ${sub ? `<small class="lib-entry-sub">${esc(sub)}</small>` : ''}
@@ -133,6 +146,7 @@ function renderUserPicker() {
 }
 
 export function renderSidebar() {
+  inTrip = computeInTrip(store.trip);
   renderUserPicker();
   SECTIONS.forEach(renderList);
 }
