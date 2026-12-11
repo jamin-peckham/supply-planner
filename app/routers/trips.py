@@ -8,6 +8,7 @@ from ..models import (
     CheckedIn,
     CloneIn,
     ContributionPatch,
+    ForgottenIn,
     IngredientIn,
     IngredientPatch,
     ItemIn,
@@ -15,6 +16,7 @@ from ..models import (
     ItemPatch,
     Meal,
     PackedIn,
+    ReminderIn,
     Supply,
     Trip,
     TripCategoryIn,
@@ -178,3 +180,26 @@ def remove_ingredient(trip_id: str, meal_id: str, ingredient_id: str) -> Trip:
 def save_meal_to_library(trip_id: str, meal_id: str) -> Meal:
     """Overwrite the library meal's name and ingredients with this trip meal's."""
     return svc.save_trip_meal_to_library(get_db(), trip_id, meal_id)
+
+
+@router.post("/{trip_id}/forgotten")
+def log_forgotten(trip_id: str, body: ForgottenIn) -> Trip:
+    """What did I forget? Record a supply someone wished they had on this trip."""
+    return svc.log_forgotten(get_db(), trip_id, body)
+
+
+@router.delete("/{trip_id}/forgotten/{entry_id}")
+def remove_forgotten(trip_id: str, entry_id: str) -> Trip:
+    return svc.remove_forgotten(get_db(), trip_id, entry_id)
+
+
+@router.get("/{trip_id}/reminders")
+def reminders(trip_id: str) -> list[Supply]:
+    """Supplies forgotten on other trips that aren't on this one yet."""
+    return svc.reminders(get_db(), trip_id)
+
+
+@router.put("/{trip_id}/reminders")
+def skip_reminder(trip_id: str, body: ReminderIn) -> Trip:
+    """Stop (skipped=true) or resume reminding this trip about a supply."""
+    return svc.skip_reminder(get_db(), trip_id, body.supply_id, body.skipped)

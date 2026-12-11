@@ -140,6 +140,15 @@ class TripItem(BaseModel):
         )
 
 
+class Forgotten(BaseModel):
+    """A supply someone wished they had brought on this trip ("What did I forget?")."""
+
+    id: str = Field(default_factory=new_id)
+    supply_id: str
+    by: str | None = None  # user who logged it
+    at: date = Field(default_factory=date.today)
+
+
 class TripIngredient(MealIngredient):
     """An ingredient on a trip meal: a plain checklist entry, checked once it's taken care of."""
 
@@ -171,6 +180,9 @@ class Trip(Entity):
     meal_days: int = Field(default=0, ge=0)
     version: int = 0
     template_source_id: str | None = None
+    forgotten: list[Forgotten] = Field(default_factory=list)
+    # Supplies forgotten on other trips that this trip chose not to be reminded about.
+    skipped_reminders: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -327,6 +339,17 @@ class ItemIn(BaseModel):
     owner_id: str | None = None  # claims the whole item for this person
     status: Status = Status.NEEDED  # of the owner's contribution
     before_id: str | None = None  # item to land in front of; None = end of the card
+
+
+class ForgottenIn(BaseModel):
+    supply_id: str | None = None
+    new_name: str | None = None  # unknown names become library supplies
+    by: str | None = None
+
+
+class ReminderIn(BaseModel):
+    supply_id: str
+    skipped: bool = True
 
 
 class ItemMoveIn(BaseModel):

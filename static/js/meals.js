@@ -46,7 +46,7 @@ function mealHtml(trip, meal) {
       open
         ? `${meal.notes ? `<div class="meal-notes">${esc(meal.notes)}</div>` : ''}
     <ul class="ingredients">${all.length ? all.map((x) => ingredientHtml(meal, x)).join('') : '<li class="item-empty">No ingredients yet</li>'}</ul>
-    <form class="quick-add" data-act="quick-add-ingredient" data-key="meal-${meal.id}">
+    <form class="quick-add" data-act="quick-add-ingredient" data-focus-key="meal-${meal.id}">
       <input class="form-control form-control-sm" list="ingredientOptions" placeholder="Add ingredient (e.g. Eggs, 6)" aria-label="Add ingredient to ${esc(meal.display_name)}">
     </form>`
         : ''
