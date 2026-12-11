@@ -57,7 +57,8 @@ own, shown only to them in the app; the rest of the list is shared. Refer to any
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
 supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought;
-get_forgotten shows the log and reminders, skip_reminders silences one. Pass viewer to get_trip /
+get_forgotten shows the log and reminders, skip_reminders silences one. Removals can be undone:
+recently_removed lists them, undo_removal puts one back. Pass viewer to get_trip /
 trip_gaps to see a trip as one person does (without other people's personal items).
 Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
 and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
@@ -678,24 +679,74 @@ def move_category(trip: str, category: str, before: str | None = None) -> dict[s
 @mcp.tool(annotations=REMOVE)
 @_tool_errors
 def remove_items(trip: str, items: list[str]) -> dict[str, Any]:
-    """Remove items from a trip (item ids, or supply names that appear once). The library is unchanged."""
+    """Remove items from a trip (item ids, or supply names that appear once). The library is unchanged.
+
+    The removal can be undone with undo_removal (its id is in the result as removal_id).
+    """
     db = get_db()
     with db.lock:
         t = _trip(db, trip)
-        for ref in items:
-            t = svc.delete_item(db, t.id, _item(db, t, ref))
-        return _trip_view(db, t)
+        ids = list(dict.fromkeys(_item(db, t, ref) for ref in items))
+        return _removed_view(db, svc.delete_items(db, t.id, ids))
 
 
 @mcp.tool(annotations=REMOVE)
 @_tool_errors
 def remove_category_from_trip(trip: str, category: str) -> dict[str, Any]:
-    """Remove a category card and all of its items from a trip. The library is unchanged."""
+    """Remove a category card and all of its items from a trip. The library is unchanged.
+
+    The removal can be undone with undo_removal (its id is in the result as removal_id).
+    """
     db = get_db()
     with db.lock:
         t = _trip(db, trip)
         cid = _resolve(db.categories, category, "category").id
-        return _trip_view(db, svc.remove_trip_category(db, t.id, cid))
+        return _removed_view(db, svc.remove_trip_category(db, t.id, cid))
+
+
+def _removed_view(db: Database, trip: Trip) -> dict[str, Any]:
+    """The trip after a removal, plus the id that undo_removal takes to put it back."""
+    return {**_trip_view(db, trip), **({"removal_id": trip.removed[-1].id} if trip.removed else {})}
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def recently_removed(trip: str) -> list[dict[str, Any]]:
+    """What was recently taken off a trip (items, category cards, meals), newest first.
+
+    Each entry is one removal (e.g. a card with its items, or a batch of items); pass its id
+    to undo_removal to put it all back. A trip remembers its last 10 removals.
+    """
+    db = get_db()
+    t = _trip(db, trip)
+    return [
+        {
+            "id": r.id,
+            "at": r.at.isoformat(timespec="seconds"),
+            **({"categories": [_name(db.categories, c) for c in r.category_ids]} if r.category_ids else {}),
+            **(
+                {"items": [{"name": _name(db.supplies, i.supply_id), "category": _name(db.categories, i.category_id)} for i in r.items]}
+                if r.items
+                else {}
+            ),
+            **({"meals": [m.display_name for m in r.meals]} if r.meals else {}),
+        }
+        for r in reversed(t.removed)
+    ]
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def undo_removal(trip: str, removal: str | None = None) -> dict[str, Any]:
+    """Put back items, category cards or meals that were removed from a trip, where they were.
+
+    removal: an id from recently_removed (or a remove tool's removal_id); default the latest.
+    Things whose supply, category or person has since been deleted from the library are skipped.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        return _trip_view(db, svc.restore_removal(db, t.id, removal))
 
 
 @mcp.tool(annotations=READ)

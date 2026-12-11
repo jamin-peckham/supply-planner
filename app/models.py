@@ -6,7 +6,7 @@ Two layers:
   (member/category id lists, TripItems and TripMeals).
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -171,6 +171,26 @@ class TripMeal(Entity):
     ingredients: list[TripIngredient] = Field(default_factory=list)
 
 
+class Removal(BaseModel):
+    """Items, category cards or meals taken off a trip in one go, kept so it can be undone.
+
+    `category_order` / `item_order` are the trip's order just before the removal, used to
+    put things back where they were.
+    """
+
+    id: str = Field(default_factory=new_id)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    items: list[TripItem] = Field(default_factory=list)
+    category_ids: list[str] = Field(default_factory=list)
+    meals: list[TripMeal] = Field(default_factory=list)
+    category_order: list[str] = Field(default_factory=list)
+    item_order: list[str] = Field(default_factory=list)
+    meal_order: list[str] = Field(default_factory=list)
+
+
+REMOVALS_KEPT = 10  # recent removals a trip remembers for undo
+
+
 class Trip(Entity):
     description: str = ""
     start_date: date | None = None
@@ -186,6 +206,8 @@ class Trip(Entity):
     forgotten: list[Forgotten] = Field(default_factory=list)
     # Supplies forgotten on other trips that this trip chose not to be reminded about.
     skipped_reminders: list[str] = Field(default_factory=list)
+    # Recent removals, newest last, so they can be undone (see services.restore_removal).
+    removed: list[Removal] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -355,6 +377,10 @@ class ForgottenIn(BaseModel):
 class ReminderIn(BaseModel):
     supply_id: str
     skipped: bool = True
+
+
+class ItemRemoveIn(BaseModel):
+    item_ids: list[str] = Field(min_length=1)
 
 
 class ItemMoveIn(BaseModel):
