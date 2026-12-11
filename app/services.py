@@ -6,6 +6,7 @@ write never leaves the in-memory cache half-updated.
 """
 
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel
@@ -16,6 +17,8 @@ from .models import (
     CloneIn,
     Contribution,
     ContributionPatch,
+    Forgotten,
+    ForgottenIn,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
@@ -78,7 +81,11 @@ def delete_user(db: Database, user_id: str) -> None:
     with db.lock:
         _require(db.users, user_id, "User")
         for trip in db.trips.all():
-            if user_id in trip.member_ids or any(i.contribution(user_id) for i in trip.items):
+            if (
+                user_id in trip.member_ids
+                or any(i.contribution(user_id) for i in trip.items)
+                or any(f.by == user_id for f in trip.forgotten)
+            ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
         db.users.delete(user_id)
 
@@ -87,6 +94,9 @@ def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     trip.member_ids = [m for m in trip.member_ids if m != user_id]
     for item in trip.items:
         item.contributions = [c for c in item.contributions if c.owner_id != user_id]
+    for f in trip.forgotten:
+        if f.by == user_id:
+            f.by = None
 
 
 # --- Categories --------------------------------------------------------------
@@ -185,7 +195,9 @@ def update_supply(db: Database, supply_id: str, patch: BaseModel) -> Supply:
 
 
 def supply_in_use(db: Database, supply_id: str) -> bool:
-    return any(i.supply_id == supply_id for t in db.trips.all() for i in t.items) or any(
+    return any(
+        i.supply_id == supply_id for t in db.trips.all() for i in [*t.items, *t.forgotten]
+    ) or any(
         s.supply_id == supply_id for ss in db.standard_sets.all() for s in ss.supplies
     )
 
@@ -388,11 +400,23 @@ def clone_trip(db: Database, trip_id: str, body: CloneIn) -> Trip:
             )
             for i in source.items
         ]
+        # What was forgotten last time goes on the list this time.
+        have = {i.supply_id for i in items}
+        category_ids = list(source.category_ids)
+        for f in source.forgotten:
+            supply = db.supplies.get(f.supply_id)
+            if supply is None or supply.id in have:
+                continue
+            cid = supply.default_category_id if supply.default_category_id in db.categories else UNCATEGORIZED_ID
+            items.append(TripItem(supply_id=supply.id, category_id=cid, count=supply.default_count, per_person=supply.per_person))
+            have.add(supply.id)
+            if cid not in category_ids:
+                category_ids.append(cid)
         trip = Trip(
             display_name=body.display_name,
             description=source.description,
             member_ids=list(source.member_ids) if body.keep_members else [],
-            category_ids=list(source.category_ids),
+            category_ids=category_ids,
             items=items,
             template_source_id=source.id,
         )
@@ -636,5 +660,76 @@ def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
                 per_person = db.supplies.get(s.supply_id).per_person
                 trip.items.append(TripItem(supply_id=s.supply_id, category_id=cid, count=s.count, per_person=per_person))
                 existing.add((s.supply_id, cid))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+# --- What did I forget? ----------------------------------------------------------
+
+
+def log_forgotten(db: Database, trip_id: str, body: ForgottenIn) -> Trip:
+    """Record a supply someone wished they had on this trip. Logging it twice is a no-op."""
+    with db.lock:
+        _require(db.trips, trip_id, "Trip")
+        if body.by:
+            _require(db.users, body.by, "User")
+        if body.supply_id:
+            supply = _require(db.supplies, body.supply_id, "Supply")
+        elif body.new_name and body.new_name.strip():
+            supply = find_or_create_supply(db, body.new_name, None)
+        else:
+            raise Invalid("supply_id or new_name is required")
+
+        def apply(trip: Trip) -> None:
+            if not any(f.supply_id == supply.id for f in trip.forgotten):
+                trip.forgotten.append(Forgotten(supply_id=supply.id, by=body.by))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def remove_forgotten(db: Database, trip_id: str, entry_id: str) -> Trip:
+    def apply(trip: Trip) -> None:
+        if not any(f.id == entry_id for f in trip.forgotten):
+            raise NotFound(f"Forgotten entry not found: {entry_id}")
+        trip.forgotten = [f for f in trip.forgotten if f.id != entry_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def forgotten_elsewhere(db: Database, trip_id: str) -> dict[str, list[Trip]]:
+    """Supplies forgotten on other trips -> those trips, most recent trip first."""
+    with db.lock:
+        out: dict[str, list[Trip]] = {}
+        for t in db.trips.all():
+            if t.id == trip_id:
+                continue
+            for f in t.forgotten:
+                out.setdefault(f.supply_id, []).append(t)
+        for trips in out.values():
+            trips.sort(key=lambda t: t.start_date or t.end_date or date.min, reverse=True)
+        return out
+
+
+def reminders(db: Database, trip_id: str) -> list[Supply]:
+    """Supplies forgotten on other trips that aren't on this one (and weren't skipped)."""
+    with db.lock:
+        trip = _require(db.trips, trip_id, "Trip")
+        on_trip = {i.supply_id for i in trip.items}
+        out = []
+        for supply_id in forgotten_elsewhere(db, trip_id):
+            supply = db.supplies.get(supply_id)
+            if supply and not supply.archived and supply_id not in on_trip and supply_id not in trip.skipped_reminders:
+                out.append(supply)
+        return sorted(out, key=lambda s: s.display_name.casefold())
+
+
+def skip_reminder(db: Database, trip_id: str, supply_id: str, skipped: bool = True) -> Trip:
+    """Stop (or resume) reminding this trip about a supply forgotten elsewhere."""
+    with db.lock:
+        _require(db.supplies, supply_id, "Supply")
+
+        def apply(trip: Trip) -> None:
+            rest = [s for s in trip.skipped_reminders if s != supply_id]
+            trip.skipped_reminders = [*rest, supply_id] if skipped else rest
 
         return _mutate_trip(db, trip_id, apply)
