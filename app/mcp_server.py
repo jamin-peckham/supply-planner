@@ -33,6 +33,7 @@ from .models import (
     ItemIn,
     ItemMoveIn,
     ItemPatch,
+    MealSlot,
     Status,
     SupplyIn,
     Trip,
@@ -166,6 +167,19 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     for cid in trip.category_ids:
         items = [_item_view(db, trip, i) for i in trip.items if i.category_id == cid]
         categories.append({"category": _name(db.categories, cid), "items": items})
+    meals = [
+        {
+            "id": m.id,
+            "day": m.day + 1,
+            "slot": m.slot.value,
+            "name": m.display_name,
+            **({"owner": _name(db.users, m.owner_id)} if m.owner_id else {}),
+            "ingredients": [
+                {"name": x.name, **({"amount": x.amount} if x.amount else {}), "checked": x.checked} for x in m.ingredients
+            ],
+        }
+        for m in sorted(trip.meals, key=lambda m: (m.day, list(MealSlot).index(m.slot)))
+    ]
     total = len(trip.items)
     members = len(trip.member_ids)
     return {
@@ -182,6 +196,7 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
             "to_buy": sum(c.status == Status.NEEDED for i in trip.items for c in i.contributions),
         },
         "categories": categories,
+        **({"meals": meals} if meals else {}),
         **(
             {"forgotten": [_name(db.supplies, f.supply_id) for f in trip.forgotten]}
             if trip.forgotten
@@ -211,6 +226,15 @@ def trip_markdown(db: Database, trip: Trip) -> str:
             lines.append(f"- [{box}] {i['name']}{each} {i['covered']}/{i['target']} — {who or 'unclaimed'}")
         if not cat["items"]:
             lines.append("- (empty)")
+        lines.append("")
+    if view.get("meals"):
+        lines.append("## Meals")
+        for m in view["meals"]:
+            owner = f" — {m['owner']}" if m.get("owner") else ""
+            lines.append(f"- Day {m['day']} {m['slot']}: {m['name']}{owner}")
+            for x in m["ingredients"]:
+                amount = f" ({x['amount']})" if x.get("amount") else ""
+                lines.append(f"  - [{'x' if x['checked'] else ' '}] {x['name']}{amount}")
         lines.append("")
     return "\n".join(lines)
 

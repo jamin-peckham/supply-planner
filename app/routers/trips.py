@@ -5,18 +5,24 @@ from fastapi import APIRouter
 from .. import services as svc
 from ..models import (
     CategoryMoveIn,
+    CheckedIn,
     CloneIn,
     ContributionPatch,
     ForgottenIn,
+    IngredientIn,
+    IngredientPatch,
     ItemIn,
     ItemMoveIn,
     ItemPatch,
+    Meal,
     PackedIn,
     ReminderIn,
     Supply,
     Trip,
     TripCategoryIn,
     TripIn,
+    TripMealIn,
+    TripMealPatch,
     TripPatch,
 )
 from ..storage import get_db
@@ -127,6 +133,53 @@ def remove_contribution(trip_id: str, item_id: str, user_id: str) -> Trip:
 @router.post("/{trip_id}/apply-set/{set_id}")
 def apply_set(trip_id: str, set_id: str) -> Trip:
     return svc.apply_standard_set(get_db(), trip_id, set_id)
+
+
+# --- Meal planner ---------------------------------------------------------------
+
+
+@router.post("/{trip_id}/meals")
+def add_meal(trip_id: str, body: TripMealIn) -> Trip:
+    """Put a meal in a day slot (a library meal with its ingredients, or a new name)."""
+    return svc.add_trip_meal(get_db(), trip_id, body)
+
+
+@router.patch("/{trip_id}/meals/{meal_id}")
+def update_meal(trip_id: str, meal_id: str, body: TripMealPatch) -> Trip:
+    return svc.update_trip_meal(get_db(), trip_id, meal_id, body)
+
+
+@router.delete("/{trip_id}/meals/{meal_id}")
+def remove_meal(trip_id: str, meal_id: str) -> Trip:
+    return svc.remove_trip_meal(get_db(), trip_id, meal_id)
+
+
+@router.put("/{trip_id}/meals/{meal_id}/checked")
+def set_meal_checked(trip_id: str, meal_id: str, body: CheckedIn) -> Trip:
+    """Check or uncheck all of a meal's ingredients."""
+    return svc.set_meal_checked(get_db(), trip_id, meal_id, body.checked)
+
+
+@router.post("/{trip_id}/meals/{meal_id}/ingredients")
+def add_ingredient(trip_id: str, meal_id: str, body: IngredientIn) -> Trip:
+    """Add an ingredient to the meal's checklist; also saved to the library meal."""
+    return svc.add_ingredient(get_db(), trip_id, meal_id, body)
+
+
+@router.patch("/{trip_id}/meals/{meal_id}/ingredients/{ingredient_id}")
+def update_ingredient(trip_id: str, meal_id: str, ingredient_id: str, body: IngredientPatch) -> Trip:
+    return svc.update_ingredient(get_db(), trip_id, meal_id, ingredient_id, body)
+
+
+@router.delete("/{trip_id}/meals/{meal_id}/ingredients/{ingredient_id}")
+def remove_ingredient(trip_id: str, meal_id: str, ingredient_id: str) -> Trip:
+    return svc.remove_ingredient(get_db(), trip_id, meal_id, ingredient_id)
+
+
+@router.post("/{trip_id}/meals/{meal_id}/save-to-library")
+def save_meal_to_library(trip_id: str, meal_id: str) -> Meal:
+    """Overwrite the library meal's name and ingredients with this trip meal's."""
+    return svc.save_trip_meal_to_library(get_db(), trip_id, meal_id)
 
 
 @router.post("/{trip_id}/forgotten")

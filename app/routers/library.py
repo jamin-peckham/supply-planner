@@ -1,4 +1,4 @@
-"""CRUD endpoints for library objects: users, categories, supplies, standard sets."""
+"""CRUD endpoints for library objects: users, categories, supplies, standard sets, meals."""
 
 from fastapi import APIRouter, Query, Response
 
@@ -7,6 +7,9 @@ from ..models import (
     Category,
     CategoryIn,
     CategoryPatch,
+    Meal,
+    MealIn,
+    MealPatch,
     StandardSet,
     StandardSetIn,
     StandardSetPatch,
@@ -152,3 +155,31 @@ def update_standard_set(set_id: str, body: StandardSetPatch) -> StandardSet:
 @router.delete("/standard-sets/{set_id}", status_code=204)
 def delete_standard_set(set_id: str) -> None:
     svc.delete_standard_set(get_db(), set_id)
+
+
+# --- Meals -------------------------------------------------------------------
+
+
+@router.get("/meals")
+def list_meals() -> list[Meal]:
+    return get_db().meals.all()
+
+
+@router.post("/meals", status_code=201)
+def create_meal(body: MealIn) -> Meal:
+    return svc.create_meal(get_db(), body)
+
+
+@router.get("/meals/{meal_id}")
+def get_meal(meal_id: str) -> Meal:
+    return svc._require(get_db().meals, meal_id, "Meal")
+
+
+@router.patch("/meals/{meal_id}")
+def update_meal(meal_id: str, body: MealPatch) -> Meal:
+    return svc.update_meal(get_db(), meal_id, body)
+
+
+@router.delete("/meals/{meal_id}", status_code=204)
+def delete_meal(meal_id: str) -> None:
+    svc.delete_meal(get_db(), meal_id)

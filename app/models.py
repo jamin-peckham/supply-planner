@@ -1,9 +1,9 @@
 """Domain models.
 
 Two layers:
-- Library objects (User, Category, Supply, StandardSet) are reusable definitions.
+- Library objects (User, Category, Supply, StandardSet, Meal) are reusable definitions.
 - A Trip composes library objects by GUID and only stores trip-specific state
-  (member/category id lists and TripItems).
+  (member/category id lists, TripItems and TripMeals).
 """
 
 from datetime import date
@@ -73,6 +73,30 @@ class StandardSet(Entity):
     supplies: list[SetSupply] = Field(default_factory=list)
 
 
+class MealIngredient(BaseModel):
+    """One line of a meal's shopping checklist, e.g. "Eggs" / "6"."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    amount: str = ""
+
+    _clean = field_validator("name")(_clean_name)
+
+
+class Meal(Entity):
+    """A reusable meal: a name and its ingredient checklist."""
+
+    description: str = ""
+    ingredients: list[MealIngredient] = Field(default_factory=list)
+
+
+class MealSlot(StrEnum):
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    DINNER = "dinner"
+
+
 # --- Trip --------------------------------------------------------------------
 
 
@@ -125,6 +149,25 @@ class Forgotten(BaseModel):
     at: date = Field(default_factory=date.today)
 
 
+class TripIngredient(MealIngredient):
+    """An ingredient on a trip meal: a plain checklist entry, checked once it's taken care of."""
+
+    id: str = Field(default_factory=new_id)
+    checked: bool = False
+
+
+class TripMeal(Entity):
+    """A meal in one of a trip's day slots, with its own ingredient checklist.
+    meal_id links the library meal it came from (or was saved as)."""
+
+    day: int = Field(default=0, ge=0)  # 0 = the first day of the trip
+    slot: MealSlot = MealSlot.DINNER
+    meal_id: str | None = None
+    owner_id: str | None = None  # who is in charge of (cooking) this meal
+    notes: str = ""
+    ingredients: list[TripIngredient] = Field(default_factory=list)
+
+
 class Trip(Entity):
     description: str = ""
     start_date: date | None = None
@@ -132,6 +175,9 @@ class Trip(Entity):
     member_ids: list[str] = Field(default_factory=list)
     category_ids: list[str] = Field(default_factory=list)
     items: list[TripItem] = Field(default_factory=list)
+    meals: list[TripMeal] = Field(default_factory=list)
+    # Days shown in the meal planner when the trip has no dates (or more days than its dates).
+    meal_days: int = Field(default=0, ge=0)
     version: int = 0
     template_source_id: str | None = None
     forgotten: list[Forgotten] = Field(default_factory=list)
@@ -240,6 +286,18 @@ class StandardSetPatch(BaseModel):
     supplies: list[SetSupply] | None = None
 
 
+class MealIn(BaseModel):
+    display_name: str
+    description: str = ""
+    ingredients: list[MealIngredient] = Field(default_factory=list)
+
+
+class MealPatch(BaseModel):
+    display_name: str | None = None
+    description: str | None = None
+    ingredients: list[MealIngredient] | None = None
+
+
 class TripIn(BaseModel):
     display_name: str
     description: str = ""
@@ -253,6 +311,7 @@ class TripPatch(BaseModel):
     description: str | None = None
     start_date: date | None = None
     end_date: date | None = None
+    meal_days: int | None = Field(default=None, ge=0)
 
 
 class CloneIn(BaseModel):
@@ -321,3 +380,39 @@ class ContributionPatch(BaseModel):
     count: int | None = Field(default=None, ge=1)
     status: Status | None = None
     packed: bool | None = None
+
+
+class TripMealIn(BaseModel):
+    """Put a meal in a day slot: a library meal (its ingredients come along) or a new name.
+
+    A new name reuses the library meal of that name, or creates one, so it can be reused.
+    """
+
+    day: int = Field(default=0, ge=0)
+    slot: MealSlot = MealSlot.DINNER
+    meal_id: str | None = None
+    new_name: str | None = None
+    owner_id: str | None = None
+    notes: str = ""
+
+
+class TripMealPatch(BaseModel):
+    display_name: str | None = None
+    day: int | None = Field(default=None, ge=0)
+    slot: MealSlot | None = None
+    owner_id: str | None = None  # null clears the owner
+    notes: str | None = None
+
+
+class IngredientIn(MealIngredient):
+    """Add an ingredient to a trip meal. It is also added to the linked library meal."""
+
+
+class CheckedIn(BaseModel):
+    checked: bool
+
+
+class IngredientPatch(BaseModel):
+    name: str | None = None
+    amount: str | None = None
+    checked: bool | None = None

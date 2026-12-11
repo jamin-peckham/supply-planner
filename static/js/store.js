@@ -16,8 +16,9 @@ const COLLECTIONS = {
   categories: '/categories',
   supplies: '/supplies?include_archived=true',
   standard_sets: '/standard-sets',
+  meals: '/meals',
 };
-const STORE_KEY = { users: 'users', categories: 'categories', supplies: 'supplies', standard_sets: 'sets', trips: 'trips' };
+const STORE_KEY = { users: 'users', categories: 'categories', supplies: 'supplies', standard_sets: 'sets', meals: 'meals', trips: 'trips' };
 
 const byId = (list) => new Map(list.map((o) => [o.id, o]));
 
@@ -26,8 +27,9 @@ export const store = {
   categories: [],
   supplies: [],
   sets: [],
+  meals: [],
   trips: [],
-  maps: { users: new Map(), categories: new Map(), supplies: new Map(), sets: new Map(), trips: new Map() },
+  maps: { users: new Map(), categories: new Map(), supplies: new Map(), sets: new Map(), meals: new Map(), trips: new Map() },
   trip: null,
   currentUserId: storage.get('currentUserId'),
   revision: null,
@@ -128,6 +130,7 @@ export const store = {
       categories: byId(this.categories),
       supplies: byId(this.supplies),
       sets: byId(this.sets),
+      meals: byId(this.meals),
       trips: byId(this.trips),
     };
     if (this.currentUserId && !this.maps.users.has(this.currentUserId)) this.setCurrentUser(null, false);
@@ -234,3 +237,40 @@ export const isPacked = (trip, item) =>
 /** Members who haven't claimed their own one of a per-person item. */
 export const openSlots = (trip, item) =>
   item.per_person ? trip.member_ids.filter((id) => !contributionOf(item, id)) : [];
+
+// --- Meal planner days ---------------------------------------------------------------
+// Meals sit in day slots by index (0 = first day). A trip with dates has one day per
+// date; meal_days adds days beyond that (or sets the count for a trip without dates).
+
+export const MEAL_SLOTS = [
+  { key: 'breakfast', label: 'Breakfast', icon: 'bi-cup-hot' },
+  { key: 'lunch', label: 'Lunch', icon: 'bi-sun' },
+  { key: 'dinner', label: 'Dinner', icon: 'bi-moon-stars' },
+];
+
+const parseDate = (s) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+/** Days the trip's dates span, or 0 without both dates. */
+export function tripDateDays(trip) {
+  if (!trip.start_date || !trip.end_date) return 0;
+  const n = Math.round((parseDate(trip.end_date) - parseDate(trip.start_date)) / 86400000) + 1;
+  return Math.max(0, n);
+}
+
+/** How many day columns the meal planner shows. */
+export function mealDayCount(trip) {
+  return Math.max(1, tripDateDays(trip), trip.meal_days || 0, ...trip.meals.map((m) => m.day + 1));
+}
+
+/** "Day 2", plus the date when the trip has a start date. */
+export function mealDayLabel(trip, day, { short = false } = {}) {
+  const label = `Day ${day + 1}`;
+  if (!trip.start_date) return label;
+  const d = parseDate(trip.start_date);
+  d.setDate(d.getDate() + day);
+  const date = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return short ? `${label} (${date})` : `${label} · ${date}`;
+}
