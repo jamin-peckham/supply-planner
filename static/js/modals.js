@@ -254,15 +254,28 @@ function ingredientsField(initial) {
     name: 'ingredients',
     label: 'Ingredients',
     type: 'custom',
-    render: () => `<div class="set-rows">${initial.map(row).join('')}</div>
+    // Start with a blank row so a new meal's first ingredient can be typed straight away.
+    render: () => `<div class="set-rows">${(initial.length ? initial : [{}]).map(row).join('')}</div>
       <button type="button" class="btn btn-sm btn-outline-primary" data-add-row><i class="bi bi-plus-lg"></i> Add ingredient</button>`,
     mount(el) {
+      const addRow = () => {
+        el.querySelector('.set-rows').insertAdjacentHTML('beforeend', row());
+        el.querySelector('.ingredient-row:last-child [data-k=name]').focus();
+      };
       el.addEventListener('click', (e) => {
-        if (e.target.closest('[data-add-row]')) {
-          el.querySelector('.set-rows').insertAdjacentHTML('beforeend', row());
-          el.querySelector('.ingredient-row:last-child [data-k=name]').focus();
-        }
+        if (e.target.closest('[data-add-row]')) addRow();
         e.target.closest('[data-remove-row]')?.closest('.set-row').remove();
+      });
+      // Quick entry: Enter in an ingredient row moves on to the next row's name, adding
+      // a fresh row after the last one. Enter on an empty last row saves the meal.
+      el.addEventListener('keydown', (e) => {
+        const current = e.target.closest('.ingredient-row');
+        if (e.key !== 'Enter' || e.isComposing || !current) return;
+        const next = current.nextElementSibling;
+        if (!next && !current.querySelector('[data-k=name]').value.trim()) return; // let the form submit
+        e.preventDefault();
+        if (next) next.querySelector('[data-k=name]').focus();
+        else addRow();
       });
     },
     read: (el) =>
