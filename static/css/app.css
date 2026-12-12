@@ -1162,3 +1162,120 @@ body {
   color: var(--bs-secondary-color);
   vertical-align: 0.05em;
 }
+
+/* --- Trip notes ----------------------------------------------------------- */
+
+.note-card {
+  border-radius: var(--sp-radius);
+  padding: 0.6rem 0.5rem 0.75rem 0.85rem;
+}
+
+.note-card.is-pinned {
+  border-color: var(--bs-warning-border-subtle);
+  background: var(--bs-warning-bg-subtle);
+}
+
+.note-new {
+  border-style: dashed;
+  padding: 0.6rem;
+}
+
+.note-head {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  margin-bottom: 0.35rem;
+}
+
+.note-head .avatar {
+  flex: none;
+  margin-right: 0.35rem;
+}
+
+.avatar-none {
+  background: var(--bs-secondary-bg);
+  color: var(--bs-secondary-color);
+}
+
+.note-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.4rem;
+  align-items: baseline;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.note-author {
+  font-weight: 600;
+}
+
+.note-pin.active {
+  color: var(--bs-warning-text-emphasis);
+  border-color: transparent;
+  background: transparent;
+}
+
+.note-form-actions .btn {
+  white-space: nowrap;
+}
+
+.note-form-actions .small {
+  font-size: 0.75rem;
+}
+
+.note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-right: 0.35rem;
+}
+
+.note-form {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.note-form textarea {
+  field-sizing: content;
+  min-height: 4.5rem;
+  max-height: 60vh;
+  resize: vertical;
+}
+
+.note-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.note-empty {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.25rem;
+}
+
+.note-empty .bi {
+  font-size: 1.75rem;
+  opacity: 0.6;
+}
+
+/* Edit/delete stay quiet until the note is hovered (always shown on touch). */
+.note-card .note-head .btn-icon:not(.note-pin.active) {
+  opacity: 0.45;
+}
+
+.note-card:hover .note-head .btn-icon,
+.note-card .note-head .btn-icon:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .note-card .note-head .btn-icon {
+    opacity: 1;
+  }
+}

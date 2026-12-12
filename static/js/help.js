@@ -29,6 +29,13 @@ const PAGES = [
         Or pick <em>Just for me</em> on an item's menu, or <em>Just me</em> on a selection.</p>
       <p class="help-foot">Pick yourself under “I am” first. <em>Share with the group</em> puts an item back on the shared list.</p>`,
   },
+  {
+    title: 'Trip notes',
+    html: `<p class="mb-2"><i class="bi bi-journal-text"></i> The <strong>Notes</strong> tab is for anything the group should know:
+        addresses, check-in times, gate codes, who's driving. Everyone on the trip sees and can edit them.</p>
+      <p class="mb-2"><i class="bi bi-pin-angle-fill"></i> <strong>Pin</strong> a note to keep it at the top. Links are clickable.</p>
+      <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
+  },
 ];
 
 let open = session.get('helpOpen', false) === true;

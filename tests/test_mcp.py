@@ -257,3 +257,39 @@ def test_viewer_hides_other_peoples_personal_items(seeded):
     assert names(alice) == ["Tent"] and alice["totals"]["items"] == 1
     assert [s["name"] for s in call("trip_gaps", trip="Lake", viewer="Alice Smith")["short"]] == ["Tent"]
     assert "Book (needed)" in call("trip_gaps", trip="Lake")["bringing_by_person"]["Bob"]
+
+
+def test_trip_notes_tools(seeded):
+    out = call("add_trip_note", trip="Lake", text="Gate code 4512", who="Alice Smith")
+    out = call("add_trip_note", trip="Lake", text="Bob drives, leave 7am", who="Bob")
+    assert [n["text"] for n in out["notes"]] == ["Bob drives, leave 7am", "Gate code 4512"]
+    assert out["notes"][1]["by"] == "Alice Smith" and "updated_at" not in out["notes"][1]
+
+    # Refer to a note by a piece of its text; pinning moves it to the top
+    out = call("update_trip_note", trip="Lake", note="gate code", pinned=True, text="Gate code 4512#", who="Bob")
+    top = out["notes"][0]
+    assert (top["text"], top["pinned"], top["updated_by"]) == ("Gate code 4512#", True, "Bob")
+    assert call("get_trip_notes", trip="Lake") == out
+
+    trip = call("get_trip", trip="Lake")
+    assert [n["text"] for n in trip["notes"]] == ["Gate code 4512#", "Bob drives, leave 7am"]
+    [listed] = call("list_trips")
+    assert listed["note_count"] == 2 and "notes" not in listed
+
+    with pytest.raises(ToolError, match="2 notes"):
+        call("remove_trip_note", trip="Lake", note="e")
+    with pytest.raises(ToolError, match="No note"):
+        call("remove_trip_note", trip="Lake", note="tent")
+    with pytest.raises(ToolError, match="empty"):
+        call("update_trip_note", trip="Lake", note="Bob drives", text="  ")
+
+    out = call("remove_trip_note", trip="Lake", note=top["id"])
+    assert [n["text"] for n in out["notes"]] == ["Bob drives, leave 7am"]
+
+
+def test_trip_notes_in_markdown_resource(seeded):
+    from app.mcp_server import trip_resource
+
+    call("add_trip_note", trip="Lake", text="Campsite 12\nCheck-in 3pm", who="Bob", pinned=True)
+    md = trip_resource(seeded["id"])
+    assert "## Notes\n- 📌 Bob: Campsite 12\n  Check-in 3pm" in md
