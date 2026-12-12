@@ -1,4 +1,5 @@
-// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner.
+// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner,
+// or (Notes tab) its shared notes.
 // Cards and items each show two direct controls (select checkbox, remove). An item's
 // chips are the people bringing it: tap one to step it from still-to-get to has-it to
 // packed, + to claim it yourself.
@@ -10,6 +11,7 @@ import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
 import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
+import { handleNoteClick, handleNoteInput, handleNoteKey, handleNoteSubmit, notesHtml } from './notes.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, target, visibleItems } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
@@ -67,8 +69,9 @@ function matchesFilter(trip, item) {
 
 const board = () => document.getElementById('board');
 
-// Which part of the trip is showing: 'supplies' (category cards) or 'meals'.
-let view = storage.get('boardView', 'supplies') === 'meals' ? 'meals' : 'supplies';
+// Which part of the trip is showing: 'supplies' (category cards), 'meals' or 'notes'.
+const VIEWS = ['supplies', 'meals', 'notes'];
+let view = VIEWS.includes(storage.get('boardView')) ? storage.get('boardView') : 'supplies';
 const findItem = (id) => store.trip?.items.find((i) => i.id === id);
 
 // Selected item ids. Local to this browser; cleared when another trip opens.
@@ -141,8 +144,8 @@ function headerHtml(trip) {
       </div>
       <span class="small text-nowrap"><strong>${packed}</strong>/${total} packed</span>
       <span class="badge text-bg-warning-subtle border border-warning-subtle text-warning-emphasis">${needed} needed</span>
-      ${view === 'meals' ? '' : toggleButtonHtml(trip)}
-      ${filterBarHtml()}
+      ${view === 'supplies' ? toggleButtonHtml(trip) : ''}
+      ${view === 'notes' ? '' : filterBarHtml()}
     </div>
     ${helpHtml()}
   </header>`;
@@ -153,7 +156,7 @@ function viewTabsHtml(trip) {
     `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
       <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
   return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
-    ${tab('supplies', 'bi-backpack2', 'Supplies', visibleItems(trip).length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
+    ${tab('supplies', 'bi-backpack2', 'Supplies', visibleItems(trip).length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}${tab('notes', 'bi-journal-text', 'Notes', trip.notes?.length ?? 0)}
   </nav>`;
 }
 
@@ -285,7 +288,9 @@ function tripHtml(trip) {
   const body =
     view === 'meals'
       ? mealsHtml(trip)
-      : `${forgotHtml(trip)}
+      : view === 'notes'
+        ? notesHtml(trip)
+        : `${forgotHtml(trip)}
     <div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>
@@ -497,10 +502,10 @@ function cardDropZone(card) {
 
 export function renderBoard() {
   const root = board();
-  // Keep focus and text in a quick-add box across background re-renders.
+  // Keep focus and text in a quick-add box or note across background re-renders.
   const active = document.activeElement;
-  const focusKey = root.contains(active) && active.matches('input') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
-  const keep = focusKey ? { key: focusKey, value: active.value, pos: active.selectionStart } : null;
+  const focusKey = root.contains(active) && active.matches('input, textarea') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
+  const keep = focusKey ? { key: focusKey, value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
@@ -531,11 +536,11 @@ export function renderBoard() {
   syncSelection();
 
   if (keep) {
-    const input = root.querySelector(`[data-focus-key="${keep.key}"] input`);
+    const input = root.querySelector(`[data-focus-key="${keep.key}"] :is(input, textarea)`);
     if (input) {
       input.value = keep.value;
       input.focus({ preventScroll: true });
-      input.setSelectionRange(keep.pos, keep.pos);
+      input.setSelectionRange(keep.start, keep.end);
     }
   }
 }
@@ -790,6 +795,7 @@ export function initBoard() {
     const itemEl = el.closest('.item');
     const cardEl = el.closest('.cat-card');
     if (handleMealClick(act, el)) return;
+    if (handleNoteClick(act, el)) return;
     switch (act) {
       case 'view':
         view = el.dataset.view;
@@ -870,7 +876,9 @@ export function initBoard() {
         return setReordering(false);
     }
   });
+  root.addEventListener('input', (e) => handleNoteInput(e.target));
   root.addEventListener('keydown', (e) => {
+    if (handleNoteKey(e)) return;
     if (e.key === 'Enter' && e.target.matches('.add-card')) {
       if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
       else addCategoryPrompt();
@@ -893,6 +901,10 @@ export function initBoard() {
     if (e.target.closest('.forgot-add')) {
       e.preventDefault();
       return submitForgot(e.target.closest('.forgot-add'));
+    }
+    if (e.target.closest('.note-form')) {
+      e.preventDefault();
+      return handleNoteSubmit(e.target.closest('.note-form'));
     }
     const form = e.target.closest('.quick-add');
     if (!form) return;
