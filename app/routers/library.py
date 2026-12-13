@@ -18,6 +18,8 @@ from ..models import (
     StandardSet,
     StandardSetIn,
     StandardSetPatch,
+    RestockedIn,
+    RestockIn,
     Supply,
     SupplyIn,
     SupplyPatch,
@@ -126,6 +128,36 @@ def get_supply(supply_id: str) -> Supply:
 @router.patch("/supplies/{supply_id}")
 def update_supply(supply_id: str, body: SupplyPatch) -> Supply:
     return svc.update_supply(get_db(), supply_id, body)
+
+
+@router.get("/restock")
+def restock_list(viewer_id: str | None = None, trip_id: str | None = None, soon_days: int = Query(svc.EXPIRING_SOON_DAYS, ge=0)) -> list[dict]:
+    """Supplies to restock: reason "low" (flagged), "expired", or "expiring" within soon_days.
+
+    With trip_id, only supplies on that trip, judged by the trip's last day.
+    """
+    return [
+        {"supply": s, "reason": reason}
+        for s, reason in svc.restock_list(get_db(), viewer_id, trip_id, soon_days)
+    ]
+
+
+@router.put("/supplies/{supply_id}/restock")
+def flag_restock(supply_id: str, body: RestockIn) -> Supply:
+    """Flag a supply as running low / used up."""
+    return svc.flag_restock(get_db(), supply_id, body)
+
+
+@router.delete("/supplies/{supply_id}/restock")
+def unflag_restock(supply_id: str) -> Supply:
+    """Take the running-low flag off (flagged by mistake)."""
+    return svc.unflag_restock(get_db(), supply_id)
+
+
+@router.post("/supplies/{supply_id}/restocked")
+def mark_restocked(supply_id: str, body: RestockedIn | None = None) -> Supply:
+    """Fresh stock is in: clears the flag and sets the new expiry date (see RestockedIn)."""
+    return svc.mark_restocked(get_db(), supply_id, body)
 
 
 @router.delete("/supplies/{supply_id}")

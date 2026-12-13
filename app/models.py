@@ -53,6 +53,14 @@ class Category(Entity):
     builtin: bool = False
 
 
+class Restock(BaseModel):
+    """A supply flagged as used up or running low, so it gets restocked before the next trip."""
+
+    note: str = ""
+    by: str | None = None  # who flagged it
+    at: date = Field(default_factory=date.today)
+
+
 class Supply(Entity):
     default_category_id: str = UNCATEGORIZED_ID
     default_count: int = Field(default=1, ge=1)
@@ -60,6 +68,9 @@ class Supply(Entity):
     notes: str = ""
     archived: bool = False
     personal_to: str | None = None  # user whose own supply this is; hidden from everyone else
+    # Replenishment: flagged as running low, and/or the date the current stock goes bad.
+    restock: Restock | None = None
+    expires_on: date | None = None
 
     @model_validator(mode="after")
     def _personal_not_per_person(self) -> "Supply":
@@ -314,6 +325,7 @@ class SupplyIn(BaseModel):
     per_person: bool = False
     notes: str = ""
     personal_to: str | None = None  # only this user sees it in the library
+    expires_on: date | None = None  # when the current stock expires
 
 
 class SupplyPatch(BaseModel):
@@ -324,6 +336,18 @@ class SupplyPatch(BaseModel):
     notes: str | None = None
     archived: bool | None = None
     personal_to: str | None = None  # make it this user's own supply; null shares it again
+    expires_on: date | None = None  # null clears the expiry date
+
+
+class RestockIn(BaseModel):
+    note: str = ""
+    by: str | None = None
+
+
+class RestockedIn(BaseModel):
+    # The new stock's expiry date. Left out: an expiry date that has passed is cleared and a
+    # future one kept. null: clear it.
+    expires_on: date | None = None
 
 
 class StandardSetIn(BaseModel):

@@ -29,6 +29,9 @@ from .models import (
     MealIngredient,
     REMOVALS_KEPT,
     Removal,
+    Restock,
+    RestockedIn,
+    RestockIn,
     NoteIn,
     NotePatch,
     SetEntryRef,
@@ -255,6 +258,9 @@ def update_supply(db: Database, supply_id: str, patch: BaseModel) -> Supply:
             if patch.personal_to:
                 _require(db.users, patch.personal_to, "User")
             db.supplies.save(supply.model_copy(update={"personal_to": patch.personal_to or None}))
+        if "expires_on" in patch.model_fields_set:  # null clears it, which _patch would skip
+            supply = _require(db.supplies, supply_id, "Supply")
+            db.supplies.save(supply.model_copy(update={"expires_on": patch.expires_on}))
         return _patch(db.supplies, supply_id, "Supply", patch)
 
 
@@ -275,6 +281,86 @@ def delete_supply(db: Database, supply_id: str) -> dict[str, bool]:
             return {"archived": True, "deleted": False}
         db.supplies.delete(supply_id)
         return {"archived": False, "deleted": True}
+
+
+# --- Replenishment -------------------------------------------------------------
+
+EXPIRING_SOON_DAYS = 30  # expiry dates this close show up as "expiring soon"
+
+
+def restock_date(trip: Trip | None, today: date | None = None) -> date:
+    """The day stock has to last until: the trip's last day (if later than today), else today."""
+    today = today or date.today()
+    last = (trip.end_date or trip.start_date) if trip else None
+    return max(today, last) if last else today
+
+
+def restock_reason(supply: Supply, on: date) -> str | None:
+    """Why a supply needs restocking by `on`: "low" (flagged), "expired", or None."""
+    if supply.restock is not None:
+        return "low"
+    if supply.expires_on and supply.expires_on <= on:
+        return "expired"
+    return None
+
+
+def restock_list(
+    db: Database, viewer_id: str | None = None, trip_id: str | None = None, soon_days: int = EXPIRING_SOON_DAYS
+) -> list[tuple[Supply, str]]:
+    """Supplies to restock, as (supply, reason): flagged "low", "expired" by the restock date,
+    or "expiring" within `soon_days` after it. With a trip, only supplies on that trip, and
+    the restock date is the trip's last day. Archived supplies and other people's personal
+    supplies (when viewer_id is given) are left out. Due ones come first, soonest expiry first.
+    """
+    trip = _require(db.trips, trip_id, "Trip") if trip_id else None
+    on = restock_date(trip)
+    on_trip = {i.supply_id for i in trip.items if not i.personal_to or viewer_id is None or i.personal_to == viewer_id} if trip else None
+    out: list[tuple[Supply, str]] = []
+    for s in db.supplies.all():
+        if s.archived or (viewer_id is not None and not visible_to(s, viewer_id)):
+            continue
+        if on_trip is not None and s.id not in on_trip:
+            continue
+        reason = restock_reason(s, on)
+        if reason is None and s.expires_on and (s.expires_on - on).days <= soon_days:
+            reason = "expiring"
+        if reason:
+            out.append((s, reason))
+    order = {"low": 0, "expired": 0, "expiring": 1}
+    return sorted(out, key=lambda x: (order[x[1]], x[0].expires_on or date.max, x[0].display_name.casefold()))
+
+
+def flag_restock(db: Database, supply_id: str, body: RestockIn) -> Supply:
+    """Mark a supply as running low / used up. Flagging again updates the note."""
+    with db.lock:
+        supply = _require(db.supplies, supply_id, "Supply")
+        if body.by:
+            _require(db.users, body.by, "User")
+        return db.supplies.save(supply.model_copy(update={"restock": Restock(note=body.note.strip(), by=body.by)}))
+
+
+def unflag_restock(db: Database, supply_id: str) -> Supply:
+    """Take the running-low flag off without restocking (it was flagged by mistake)."""
+    with db.lock:
+        supply = _require(db.supplies, supply_id, "Supply")
+        return db.supplies.save(supply.model_copy(update={"restock": None}))
+
+
+def mark_restocked(db: Database, supply_id: str, body: RestockedIn | None = None, today: date | None = None) -> Supply:
+    """Fresh stock is in: clear the flag and set the new expiry date.
+
+    Without an expiry date in `body`, a date that has already passed is cleared (it was the
+    old stock's) and a future one is kept.
+    """
+    body = body or RestockedIn()
+    today = today or date.today()
+    with db.lock:
+        supply = _require(db.supplies, supply_id, "Supply")
+        if "expires_on" in body.model_fields_set:
+            expires = body.expires_on
+        else:
+            expires = supply.expires_on if supply.expires_on and supply.expires_on > today else None
+        return db.supplies.save(supply.model_copy(update={"restock": None, "expires_on": expires}))
 
 
 # --- Standard sets -----------------------------------------------------------

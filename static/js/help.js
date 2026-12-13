@@ -47,6 +47,14 @@ const PAGES = [
       <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
   },
   {
+    title: 'Restocking',
+    html: `<p class="mb-2"><i class="bi bi-arrow-repeat restock-flag"></i> Used something up? Right-click the item (or the library supply)
+        and pick <strong>Running low</strong>. It goes on the <strong>Restock</strong> list in the library.</p>
+      <p class="mb-2"><i class="bi bi-hourglass-split restock-flag restock-expiring"></i> For things that go bad, set
+        <em>Stock expires on</em> in the supply editor. It shows up 30 days ahead, and is flagged on any trip that ends after it.</p>
+      <p class="help-foot">Bought more? Press <i class="bi bi-check2-circle"></i> on the Restock list, or pick <em>Restocked…</em> on its menu.</p>`,
+  },
+  {
     title: 'Standard sets',
     html: `<p class="mb-2"><i class="bi bi-collection"></i> A <strong>standard set</strong> is a reusable bundle of cards and supplies,
         like “Car camping basics”. Open one from <em>Standard Sets</em> in the library (double-click, or right-click and <em>Edit set</em>).</p>

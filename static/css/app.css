@@ -1328,4 +1328,16 @@ body {
     width: 2.25rem;
     height: 2.25rem;
   }
+
+/* Replenishment: supplies running low or expiring (restock.js) */
+.restock-flag {
+  font-size: 0.75rem;
+  flex: none;
+  color: var(--bs-danger);
+}
+.restock-flag.restock-expiring {
+  color: var(--bs-warning);
+}
+.restock-entry .lib-entry-name .restock-flag {
+  margin-right: 0.15rem;
 }

@@ -166,6 +166,20 @@ export function editSupply(supply = null, preset = {}) {
         help: 'Trips need one for every member, like a sleeping bag or headlamp.',
       },
       { name: 'notes', label: 'Notes', type: 'textarea', value: supply?.notes ?? '' },
+      {
+        name: 'expires_on',
+        label: 'Stock expires on',
+        type: 'date',
+        value: supply?.expires_on ?? '',
+        help: 'Optional, for things that go bad (sunscreen, batteries, first aid). It shows up under Restock 30 days ahead, and on trips that end after it.',
+      },
+      {
+        name: 'running_low',
+        label: 'Running low (needs restocking)',
+        type: 'checkbox',
+        value: !!supply?.restock,
+        help: 'Puts it on the Restock list until someone marks it restocked.',
+      },
       ...(canToggle
         ? [
             {
@@ -178,10 +192,12 @@ export function editSupply(supply = null, preset = {}) {
           ]
         : []),
     ],
-    onSubmit: ({ personal: wantPersonal, ...v }) => {
+    onSubmit: async ({ personal: wantPersonal, running_low: low, ...v }) => {
       if (canToggle && wantPersonal !== personal) v.personal_to = wantPersonal ? supply?.personal_to ?? me : null;
       if (v.personal_to) v.per_person = false;
-      return supply ? api.patch(`/supplies/${supply.id}`, v) : api.post('/supplies', v);
+      const saved = await (supply ? api.patch(`/supplies/${supply.id}`, v) : api.post('/supplies', v));
+      if (low === !!saved.restock) return saved;
+      return low ? api.put(`/supplies/${saved.id}/restock`, { by: me ?? null }) : api.del(`/supplies/${saved.id}/restock`);
     },
   });
 }

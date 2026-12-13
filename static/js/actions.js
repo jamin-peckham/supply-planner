@@ -3,6 +3,7 @@
 import { api } from './api.js';
 import { mineFilterOn } from './board.js';
 import * as modals from './modals.js';
+import { restockMenuItems } from './restock.js';
 import { addToSet } from './setEditor.js';
 import { store } from './store.js';
 import { toast } from './ui.js';
@@ -211,6 +212,7 @@ export function entityMenu(type, id) {
       action: () => createEntity('supply', { default_category_id: id }),
     });
   }
+  if (type === 'supply') items.push(...restockMenuItems(obj));
   if (type === 'supply' && (obj.personal_to || store.currentUserId)) {
     const mine = !!obj.personal_to;
     items.push({
