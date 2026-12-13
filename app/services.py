@@ -27,6 +27,8 @@ from .models import (
     Meal,
     MealIn,
     MealIngredient,
+    NoteIn,
+    NotePatch,
     SetSupply,
     StandardSet,
     StandardSetIn,
@@ -40,8 +42,10 @@ from .models import (
     TripMeal,
     TripMealIn,
     TripMealPatch,
+    TripNote,
     User,
     new_id,
+    utc_now,
 )
 from .storage import Database, Repository
 
@@ -96,6 +100,7 @@ def delete_user(db: Database, user_id: str) -> None:
                 or any(i.contribution(user_id) or i.personal_to == user_id for i in trip.items)
                 or any(f.by == user_id for f in trip.forgotten)
                 or any(m.owner_id == user_id for m in trip.meals)
+                or any(user_id in (n.by, n.updated_by) for n in trip.notes)
             ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
         db.users.delete(user_id)
@@ -112,6 +117,11 @@ def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     for meal in trip.meals:
         if meal.owner_id == user_id:
             meal.owner_id = None
+    for note in trip.notes:  # the note stays; it just loses its byline
+        if note.by == user_id:
+            note.by = None
+        if note.updated_by == user_id:
+            note.updated_by = None
 
 
 # --- Categories --------------------------------------------------------------
@@ -1046,3 +1056,56 @@ def skip_reminder(db: Database, trip_id: str, supply_id: str, skipped: bool = Tr
             trip.skipped_reminders = [*rest, supply_id] if skipped else rest
 
         return _mutate_trip(db, trip_id, apply)
+
+
+# --- Trip notes ----------------------------------------------------------------
+
+
+def _find_note(trip: Trip, note_id: str) -> TripNote:
+    note = next((n for n in trip.notes if n.id == note_id), None)
+    if note is None:
+        raise NotFound(f"Note not found: {note_id}")
+    return note
+
+
+def add_note(db: Database, trip_id: str, body: NoteIn) -> Trip:
+    """Add a note to the top of the trip's notes."""
+    with db.lock:
+        if body.by:
+            _require(db.users, body.by, "User")
+
+        def apply(trip: Trip) -> None:
+            trip.notes.insert(0, TripNote(text=body.text, pinned=body.pinned, by=body.by))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def update_note(db: Database, trip_id: str, note_id: str, patch: NotePatch) -> Trip:
+    """Edit a note's text and/or pin it. Saving the same text again changes nothing."""
+    with db.lock:
+        if patch.by:
+            _require(db.users, patch.by, "User")
+
+        def apply(trip: Trip) -> None:
+            note = _find_note(trip, note_id)
+            if patch.pinned is not None:
+                note.pinned = patch.pinned
+            if patch.text is not None and patch.text != note.text:
+                note.text = patch.text
+                note.updated_at = utc_now()
+                note.updated_by = patch.by if patch.by != note.by else None
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def remove_note(db: Database, trip_id: str, note_id: str) -> Trip:
+    def apply(trip: Trip) -> None:
+        _find_note(trip, note_id)
+        trip.notes = [n for n in trip.notes if n.id != note_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def sorted_notes(trip: Trip) -> list[TripNote]:
+    """Pinned notes first, then the rest; newest first within each group (as the app shows them)."""
+    return sorted(trip.notes, key=lambda n: not n.pinned)  # stable: notes are stored newest first

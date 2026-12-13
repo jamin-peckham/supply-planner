@@ -36,6 +36,8 @@ from .models import (
     ItemMoveIn,
     ItemPatch,
     MealSlot,
+    NoteIn,
+    NotePatch,
     Status,
     SupplyIn,
     Trip,
@@ -43,6 +45,7 @@ from .models import (
     TripItem,
     TripMeal,
     TripMealIn,
+    TripNote,
     TripPatch,
 )
 from .storage import Database, Repository, get_db
@@ -62,6 +65,9 @@ trip_gaps to see a trip as one person does (without other people's personal item
 Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
 and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
 ("missing") ingredients; add_meals and check_ingredients change them.
+Trip notes are free-form text everyone on the trip shares (gate codes, directions, who's
+driving): get_trip_notes reads them; add_trip_note, update_trip_note (edit text, pin) and
+remove_trip_note change them. Pinned notes come first.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -218,6 +224,21 @@ def _missing_ingredients(db: Database, trip: Trip) -> list[dict[str, Any]]:
     ]
 
 
+def _note_view(db: Database, note: TripNote) -> dict[str, Any]:
+    return {
+        "id": note.id,
+        "text": note.text,
+        **({"pinned": True} if note.pinned else {}),
+        "by": _name(db.users, note.by) if note.by else None,
+        "created_at": note.created_at.isoformat(),
+        **(
+            {"updated_at": note.updated_at.isoformat(), **({"updated_by": _name(db.users, note.updated_by)} if note.updated_by else {})}
+            if note.updated_at
+            else {}
+        ),
+    }
+
+
 def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     categories = []
     for cid in trip.category_ids:
@@ -244,6 +265,7 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
                 else {}
             ),
         },
+        **({"notes": [_note_view(db, n) for n in svc.sorted_notes(trip)]} if trip.notes else {}),
         "categories": categories,
         **({"meals": meals} if meals else {}),
         **(
@@ -263,6 +285,14 @@ def trip_markdown(db: Database, trip: Trip) -> str:
     lines.append(f"Members: {', '.join(view['members']) or 'none'}")
     t = view["totals"]
     lines += [f"Packed {t['packed']}/{t['items']} · {t['short']} short · {t['to_buy']} to buy", ""]
+    if view.get("notes"):
+        lines.append("## Notes")
+        for n in view["notes"]:
+            head = f"- {'📌 ' if n.get('pinned') else ''}{n['by'] or 'Someone'}:"
+            body = n["text"].splitlines() or [""]
+            lines.append(f"{head} {body[0]}")
+            lines += [f"  {line}" for line in body[1:]]
+        lines.append("")
     for cat in view["categories"]:
         lines.append(f"## {cat['category']}")
         for i in cat["items"]:
@@ -302,6 +332,8 @@ def list_trips() -> list[dict[str, Any]]:
         view = _trip_view(db, trip)
         view.pop("categories")
         view.pop("meals", None)  # counted in totals; get_meals has the detail
+        if notes := view.pop("notes", None):  # get_trip_notes has the text
+            view["note_count"] = len(notes)
         out.append(view)
     return out
 
@@ -944,6 +976,78 @@ def check_ingredients(trip: str, meal: str, ingredients: list[str] | None = None
                     raise ToolError(f"'{m.display_name}' has no ingredient '{ref}'.")
                 t = svc.update_ingredient(db, t.id, m.id, x.id, IngredientPatch(checked=checked))
         return _meal_view(db, t, _meal(t, m.id))
+
+
+# --- Trip notes ------------------------------------------------------------------
+
+
+def _note(trip: Trip, ref: str) -> TripNote:
+    """Resolve a note by id, or by a piece of its text that only one note contains."""
+    if note := next((n for n in trip.notes if n.id == ref.strip()), None):
+        return note
+    key = ref.strip().casefold()
+    matches = [n for n in trip.notes if key and key in n.text.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ToolError(f"No note on '{trip.display_name}' has id or text '{ref}'. get_trip_notes lists them.")
+    raise ToolError(f"'{ref}' is in {len(matches)} notes on '{trip.display_name}'; use a note id from get_trip_notes.")
+
+
+def _notes_view(db: Database, trip: Trip) -> dict[str, Any]:
+    return {"trip": trip.display_name, "notes": [_note_view(db, n) for n in svc.sorted_notes(trip)]}
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def get_trip_notes(trip: str) -> dict[str, Any]:
+    """A trip's shared notes (pinned first, then newest first): text, who wrote it, when, and edits."""
+    db = get_db()
+    return _notes_view(db, _trip(db, trip))
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def add_trip_note(trip: str, text: str, who: str | None = None, pinned: bool = False) -> dict[str, Any]:
+    """Add a free-form note to a trip, e.g. "Gate code 4512" or "Bob drives; leave 7am".
+
+    who: the person writing it (name or id), shown as its author. pinned keeps it at the top.
+    Returns the trip's notes.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        t = svc.add_note(db, t.id, NoteIn(text=text, pinned=pinned, by=_user_id(db, who)))
+        return _notes_view(db, t)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_trip_note(
+    trip: str, note: str, text: str | None = None, pinned: bool | None = None, who: str | None = None
+) -> dict[str, Any]:
+    """Change a trip note: replace its text and/or pin (pinned=true) or unpin it.
+
+    note: the note's id, or a piece of text only that note contains.
+    who: the person making the edit (name or id). To add a line, pass the full new text.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        n = _note(t, note)
+        t = svc.update_note(db, t.id, n.id, NotePatch(text=text, pinned=pinned, by=_user_id(db, who)))
+        return _notes_view(db, t)
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def remove_trip_note(trip: str, note: str) -> dict[str, Any]:
+    """Delete a trip note (by id, or a piece of text only that note contains). Returns the remaining notes."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        t = svc.remove_note(db, t.id, _note(t, note).id)
+        return _notes_view(db, t)
 
 
 # --- Resource and prompt -------------------------------------------------------

@@ -15,6 +15,8 @@ from ..models import (
     ItemMoveIn,
     ItemPatch,
     Meal,
+    NoteIn,
+    NotePatch,
     PackedIn,
     ReminderIn,
     Supply,
@@ -203,3 +205,19 @@ def reminders(trip_id: str) -> list[Supply]:
 def skip_reminder(trip_id: str, body: ReminderIn) -> Trip:
     """Stop (skipped=true) or resume reminding this trip about a supply."""
     return svc.skip_reminder(get_db(), trip_id, body.supply_id, body.skipped)
+
+
+@router.post("/{trip_id}/notes")
+def add_note(trip_id: str, body: NoteIn) -> Trip:
+    """Add a free-form note to the trip (shown to everyone on it)."""
+    return svc.add_note(get_db(), trip_id, body)
+
+
+@router.patch("/{trip_id}/notes/{note_id}")
+def update_note(trip_id: str, note_id: str, body: NotePatch) -> Trip:
+    return svc.update_note(get_db(), trip_id, note_id, body)
+
+
+@router.delete("/{trip_id}/notes/{note_id}")
+def remove_note(trip_id: str, note_id: str) -> Trip:
+    return svc.remove_note(get_db(), trip_id, note_id)
