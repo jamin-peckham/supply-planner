@@ -95,12 +95,15 @@ def delete_category(category_id: str) -> None:
 
 
 @router.get("/supplies")
-def list_supplies(q: str = "", include_archived: bool = Query(False)) -> list[Supply]:
+def list_supplies(q: str = "", include_archived: bool = Query(False), viewer_id: str | None = None) -> list[Supply]:
+    """Library supplies. With viewer_id, other people's own (personal) supplies are left out."""
     key = q.strip().casefold()
     return [
         s
         for s in get_db().supplies.all()
-        if (include_archived or not s.archived) and key in s.display_name.casefold()
+        if (include_archived or not s.archived)
+        and key in s.display_name.casefold()
+        and (viewer_id is None or svc.visible_to(s, viewer_id))
     ]
 
 

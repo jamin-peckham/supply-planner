@@ -1,6 +1,6 @@
 // Modal dialogs: a generic form builder, a confirm dialog and an editor per object type.
 import { api } from './api.js';
-import { MEAL_SLOTS, mealDayCount, mealDayLabel, store, UNCATEGORIZED_ID } from './store.js';
+import { canSeeSupply, MEAL_SLOTS, mealDayCount, mealDayLabel, store, UNCATEGORIZED_ID } from './store.js';
 import { esc, toast } from './ui.js';
 
 let seq = 0;
@@ -140,6 +140,10 @@ export function editCategory(category = null) {
 }
 
 export function editSupply(supply = null, preset = {}) {
+  const me = store.currentUserId;
+  const personal = !!supply?.personal_to;
+  // Only its owner sees a personal supply, so the toggle is theirs (and needs "I am" picked).
+  const canToggle = personal || !!me;
   return formModal({
     title: supply ? `Edit ${supply.display_name}` : 'New supply',
     submitLabel: supply ? 'Save' : 'Create',
@@ -162,13 +166,29 @@ export function editSupply(supply = null, preset = {}) {
         help: 'Trips need one for every member, like a sleeping bag or headlamp.',
       },
       { name: 'notes', label: 'Notes', type: 'textarea', value: supply?.notes ?? '' },
+      ...(canToggle
+        ? [
+            {
+              name: 'personal',
+              label: 'Just for me (nobody else sees it)',
+              type: 'checkbox',
+              value: personal,
+              help: 'Hidden from everyone else’s library. On a trip it’s always your own item.',
+            },
+          ]
+        : []),
     ],
-    onSubmit: (v) => (supply ? api.patch(`/supplies/${supply.id}`, v) : api.post('/supplies', v)),
+    onSubmit: ({ personal: wantPersonal, ...v }) => {
+      if (canToggle && wantPersonal !== personal) v.personal_to = wantPersonal ? supply?.personal_to ?? me : null;
+      if (v.personal_to) v.per_person = false;
+      return supply ? api.patch(`/supplies/${supply.id}`, v) : api.post('/supplies', v);
+    },
   });
 }
 
 function setSuppliesField(initial) {
-  const supplies = store.supplies.filter((s) => !s.archived || initial.some((r) => r.supply_id === s.id));
+  const used = (s) => initial.some((r) => r.supply_id === s.id);
+  const supplies = store.supplies.filter((s) => (!s.archived && canSeeSupply(s)) || used(s));
   const row = (r = {}) => {
     const supplyId = r.supply_id ?? supplies[0]?.id ?? '';
     const catId = r.category_id ?? store.maps.supplies.get(supplyId)?.default_category_id ?? UNCATEGORIZED_ID;

@@ -13,7 +13,7 @@ import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, o
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
 import { handleNoteClick, handleNoteInput, handleNoteKey, handleNoteSubmit, notesHtml } from './notes.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
-import { contributionOf, covered, isPacked, isShort, openSlots, store, target, visibleItems } from './store.js';
+import { contributionOf, covered, isPacked, isShort, openSlots, store, supplyByName, target, visibleItems, visibleSupplies } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
 import { esc, initials, storage, toast } from './ui.js';
 
@@ -287,7 +287,7 @@ function cardHtml(trip, categoryId) {
  */
 function supplyOptions(trip, categoryId) {
   const inTrip = new Set(visibleItems(trip).map((i) => i.supply_id));
-  return store.supplies
+  return visibleSupplies()
     .filter((s) => !s.archived && s.default_category_id === categoryId && !inTrip.has(s.id))
     .map((s) => `<option value="${esc(s.display_name)}"></option>`)
     .join('');
@@ -637,7 +637,7 @@ async function quickAdd(form) {
   const name = input.value.trim();
   if (!name) return;
   const categoryId = form.closest('.cat-card').dataset.categoryId;
-  const match = store.supplies.find((s) => s.display_name.toLowerCase() === name.toLowerCase());
+  const match = supplyByName(name);
   input.value = '';
   const body = match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId };
   const before = store.trip;

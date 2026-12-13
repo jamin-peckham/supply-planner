@@ -229,6 +229,18 @@ export const store = {
 export const visibleItems = (trip, userId = store.currentUserId) =>
   trip.items.filter((i) => !i.personal_to || i.personal_to === userId);
 
+/** Library supplies are shared, except someone's own (personal) ones, which only they see. */
+export const canSeeSupply = (supply, userId = store.currentUserId) => !supply.personal_to || supply.personal_to === userId;
+export const visibleSupplies = (userId = store.currentUserId) => store.supplies.filter((s) => canSeeSupply(s, userId));
+
+/** The supply a typed name means: your own one first, then a shared one (live before archived). */
+export function supplyByName(name) {
+  const key = name.trim().toLowerCase();
+  const hits = visibleSupplies().filter((s) => s.display_name.toLowerCase() === key);
+  const rank = (s) => (s.archived ? 2 : 0) + (s.personal_to ? 0 : 1);
+  return hits.sort((a, b) => rank(a) - rank(b))[0] ?? null;
+}
+
 export const target = (trip, item) => (item.per_person ? trip.member_ids.length : item.count);
 export const covered = (item) => item.contributions.reduce((n, c) => n + c.count, 0);
 export const isShort = (trip, item) => covered(item) < target(trip, item);

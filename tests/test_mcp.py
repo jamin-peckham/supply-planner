@@ -339,3 +339,53 @@ def test_search_library_marks_and_skips_supplies_in_trip(seeded):
     assert all("in_trip" not in s for s in call("search_library", kind="supplies"))
     with pytest.raises(ToolError, match="needs a trip"):
         call("search_library", kind="supplies", exclude_in_trip=True)
+
+
+def test_personal_library_supplies(seeded):
+    made = call("create_supply", name="Retainer", default_category="Toiletries", personal_to="Bob")
+    assert made["personal_to"] == "Bob"
+    # Alice making her own "Retainer" gets a separate supply, not Bob's
+    hers = call("create_supply", name="Retainer", personal_to="Alice Smith")
+    assert hers["id"] != made["id"] and not hers.get("already_existed")
+    assert call("create_supply", name="retainer", personal_to="Bob")["already_existed"] is True
+
+    names = lambda **kw: [(s["name"], s.get("personal_to")) for s in call("search_library", kind="supplies", **kw)]
+    assert names(viewer="Bob") == [("Retainer", "Bob")]
+    assert names(viewer="Alice Smith") == [("Retainer", "Alice Smith")]
+    assert len(names()) == 2
+
+    # Adding Bob's supply by id makes it his own item, with no owner given
+    trip = call("add_items", trip="Lake", items=[{"name": made["id"]}])
+    [item] = trip["categories"][0]["items"]
+    assert item["personal_to"] == "Bob" and item["bringing"][0]["who"] == "Bob"
+    with pytest.raises(ToolError, match="only they can bring it"):
+        call("add_items", trip="Lake", items=[{"name": made["id"], "owner": "Alice Smith"}])
+
+
+def test_update_supply_shares_and_hides(seeded):
+    call("create_supply", name="Book")
+    s = call("update_supply", supply="Book", personal_to="Bob", default_count=2, default_category="Fun")
+    assert (s["personal_to"], s["default_count"], s["default_category"]) == ("Bob", 2, "Fun")
+    assert call("search_library", kind="supplies", viewer="Alice Smith") == []
+    s = call("update_supply", supply="Book", personal_to="")
+    assert "personal_to" not in s
+    assert [x["name"] for x in call("search_library", kind="supplies", viewer="Alice Smith")] == ["Book"]
+
+
+def test_forgotten_personal_supply_reminders_follow_viewer(seeded):
+    call("create_supply", name="Night guard", personal_to="Bob")
+    call("log_forgotten", trip="Lake", items=["Night guard"], who="Bob")
+    call("create_trip", name="Beach", members=["Alice Smith", "Bob"])
+    assert call("trip_gaps", trip="Beach", viewer="Bob")["forgotten_before"] == ["Night guard"]
+    assert call("trip_gaps", trip="Beach", viewer="Alice Smith")["forgotten_before"] == []
+    assert call("get_forgotten", trip="Beach", viewer="Alice Smith")["reminders"] == []
+
+
+def test_search_library_in_trip_follows_viewer(seeded):
+    call("create_supply", name="Retainer", personal_to="Bob")
+    call("create_supply", name="Lantern")
+    call("add_items", trip="Lake", items=[{"name": "Retainer", "owner": "Bob"}])
+    for_bob = call("search_library", kind="supplies", trip="Lake", exclude_in_trip=True, viewer="Bob")
+    assert [s["name"] for s in for_bob] == ["Lantern"]
+    for_alice = call("search_library", kind="supplies", trip="Lake", viewer="Alice Smith")
+    assert [(s["name"], s.get("in_trip", False)) for s in for_alice] == [("Lantern", False)]
