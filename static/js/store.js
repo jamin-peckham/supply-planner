@@ -1,4 +1,4 @@
-// Client-side state: the library cache, the open trip and the current user.
+// Client-side state: the library cache, the open trip (or standard set) and the current user.
 // Polls /api/revision and refetches only the collections and trips that changed.
 import { api } from './api.js';
 import { storage } from './ui.js';
@@ -31,6 +31,7 @@ export const store = {
   trips: [],
   maps: { users: new Map(), categories: new Map(), supplies: new Map(), sets: new Map(), meals: new Map(), trips: new Map() },
   trip: null,
+  set: null, // the standard set open in the set editor (instead of a trip)
   currentUserId: storage.get('currentUserId'),
   revision: null,
   revisions: null, // last /api/revision response the cache matches
@@ -135,6 +136,7 @@ export const store = {
     };
     if (this.currentUserId && !this.maps.users.has(this.currentUserId)) this.setCurrentUser(null, false);
     if (this.trip) this.trip = this.maps.trips.get(this.trip.id) ?? null;
+    if (this.set) this.set = this.maps.sets.get(this.set.id) ?? null;
     this.emit();
   },
 
@@ -151,9 +153,32 @@ export const store = {
 
   openTrip(id) {
     this.trip = id ? this.maps.trips.get(id) ?? null : null;
+    this.set = null;
+    this._remember();
+  },
+
+  /** Open a standard set in the set editor; the board shows it instead of a trip. */
+  openSet(id) {
+    this.set = id ? this.maps.sets.get(id) ?? null : null;
+    this.trip = null;
+    this._remember();
+  },
+
+  _remember() {
     storage.set('openTripId', this.trip?.id ?? null);
-    const hash = this.trip ? `#/trip/${this.trip.id}` : '#/';
+    storage.set('openSetId', this.set?.id ?? null);
+    const hash = this.trip ? `#/trip/${this.trip.id}` : this.set ? `#/set/${this.set.id}` : '#/';
     if (location.hash !== hash) history.replaceState(null, '', hash);
+    this.emit();
+  },
+
+  // Called with the set returned by any set mutation, so the editor updates immediately.
+  setSet(sset) {
+    this.maps.sets.set(sset.id, sset);
+    const i = this.sets.findIndex((x) => x.id === sset.id);
+    if (i >= 0) this.sets[i] = sset;
+    else this.sets.push(sset);
+    if (this.set?.id === sset.id) this.set = sset;
     this.emit();
   },
 

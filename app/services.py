@@ -34,7 +34,11 @@ from .models import (
     RestockIn,
     NoteIn,
     NotePatch,
+    SetEntryRef,
+    SetMoveIn,
     SetSupply,
+    SetSupplyCountIn,
+    SetSupplyIn,
     StandardSet,
     StandardSetIn,
     Status,
@@ -413,6 +417,155 @@ def standard_set_from_trip(db: Database, trip_id: str, display_name: str | None)
             supplies=list(seen.values()),
         )
         return db.standard_sets.save(_normalize_set(sset))
+
+
+# --- Editing a standard set in place (the set editor board) -----------------------
+
+
+def _mutate_set(db: Database, set_id: str, fn: Callable[[StandardSet], Any]) -> StandardSet:
+    with db.lock:
+        sset = _require(db.standard_sets, set_id, "Standard set").model_copy(deep=True)
+        fn(sset)
+        return db.standard_sets.save(_normalize_set(sset))
+
+
+def _set_entry(sset: StandardSet, ref: SetEntryRef) -> SetSupply:
+    entry = next((s for s in sset.supplies if s.supply_id == ref.supply_id and s.category_id == ref.category_id), None)
+    if entry is None:
+        raise NotFound(f"That supply isn't on that card of {sset.display_name}")
+    return entry
+
+
+def _place_set_entries(sset: StandardSet, moving: list[SetSupply], category_id: str, before: SetEntryRef | None) -> None:
+    """Put rows on a card, in front of `before` or at the end of the card.
+
+    A row landing on a card that already has its supply merges into it (counts add up).
+    """
+    if before and before.category_id != category_id:
+        raise Invalid("before must be a row on the target card")
+    if before and any(m.supply_id == before.supply_id and m.category_id == before.category_id for m in moving):
+        raise Invalid("A row can't be moved in front of itself")
+    if before:
+        _set_entry(sset, before)
+    ids = {id(m) for m in moving}
+    rest = [s for s in sset.supplies if id(s) not in ids]
+    placed: list[SetSupply] = []
+    for m in moving:
+        m.category_id = category_id
+        same = next((s for s in rest if s.supply_id == m.supply_id and s.category_id == category_id), None)
+        if same:
+            same.count += m.count
+        elif not any(p.supply_id == m.supply_id for p in placed):
+            placed.append(m)
+        else:
+            next(p for p in placed if p.supply_id == m.supply_id).count += m.count
+    if before:
+        index = next(n for n, s in enumerate(rest) if s.supply_id == before.supply_id and s.category_id == category_id)
+    else:
+        index = 1 + max((n for n, s in enumerate(rest) if s.category_id == category_id), default=len(rest) - 1)
+    sset.supplies = rest[:index] + placed + rest[index:]
+    if category_id not in sset.category_ids:
+        sset.category_ids.append(category_id)
+
+
+def add_set_supply(db: Database, set_id: str, body: SetSupplyIn) -> StandardSet:
+    """Add a supply to a set's card. Adding one the card already has raises its count."""
+    with db.lock:
+        sset = _require(db.standard_sets, set_id, "Standard set")
+        if body.category_id:
+            _require(db.categories, body.category_id, "Category")
+        if body.supply_id:
+            supply = _require(db.supplies, body.supply_id, "Supply")
+        elif body.new_name and body.new_name.strip():
+            supply = find_or_create_supply(db, body.new_name, body.category_id, body.viewer_id, body.personal)
+        else:
+            raise Invalid("supply_id or new_name is required")
+        category_id = body.category_id or (body.before and body.before.category_id) or supply.default_category_id
+        if category_id not in db.categories:
+            category_id = UNCATEGORIZED_ID
+        count = body.count or supply.default_count
+        if body.before:
+            _set_entry(sset, body.before)
+
+        def apply(s: StandardSet) -> None:
+            ref = SetEntryRef(supply_id=supply.id, category_id=category_id)
+            existing = next((x for x in s.supplies if x.supply_id == supply.id and x.category_id == category_id), None)
+            if existing:
+                existing.count += count
+                return
+            row = SetSupply(supply_id=supply.id, category_id=category_id, count=count)
+            s.supplies.append(row)
+            _place_set_entries(s, [row], category_id, body.before if body.before != ref else None)
+
+        return _mutate_set(db, set_id, apply)
+
+
+def set_set_supply_count(db: Database, set_id: str, body: SetSupplyCountIn) -> StandardSet:
+    def apply(s: StandardSet) -> None:
+        _set_entry(s, body).count = body.count
+
+    return _mutate_set(db, set_id, apply)
+
+
+def move_set_supplies(db: Database, set_id: str, body: SetMoveIn) -> StandardSet:
+    """Reorder rows and/or move them to another card of the set."""
+    with db.lock:
+        _require(db.categories, body.category_id, "Category")
+        return _mutate_set(
+            db, set_id, lambda s: _place_set_entries(s, [_set_entry(s, r) for r in body.entries], body.category_id, body.before)
+        )
+
+
+def remove_set_supplies(db: Database, set_id: str, entries: list[SetEntryRef]) -> StandardSet:
+    def apply(s: StandardSet) -> None:
+        gone = {id(_set_entry(s, r)) for r in entries}
+        s.supplies = [x for x in s.supplies if id(x) not in gone]
+
+    return _mutate_set(db, set_id, apply)
+
+
+def add_set_category(db: Database, set_id: str, category_id: str | None, new_name: str | None) -> StandardSet:
+    """Add a card to a set (applied to a trip even while it's empty). New names join the library."""
+    with db.lock:
+        if category_id:
+            cid = _require(db.categories, category_id, "Category").id
+        elif new_name and new_name.strip():
+            cid = find_or_create_category(db, new_name).id
+        else:
+            raise Invalid("category_id or new_name is required")
+
+        def apply(s: StandardSet) -> None:
+            if cid not in s.category_ids:
+                s.category_ids.append(cid)
+
+        return _mutate_set(db, set_id, apply)
+
+
+def remove_set_category(db: Database, set_id: str, category_id: str) -> StandardSet:
+    """Take a card and every supply on it off a set."""
+
+    def apply(s: StandardSet) -> None:
+        if category_id not in s.category_ids:
+            raise NotFound(f"{s.display_name} has no such card")
+        s.category_ids.remove(category_id)
+        s.supplies = [x for x in s.supplies if x.category_id != category_id]
+
+    return _mutate_set(db, set_id, apply)
+
+
+def move_set_category(db: Database, set_id: str, category_id: str, before_id: str | None) -> StandardSet:
+    def apply(s: StandardSet) -> None:
+        if category_id not in s.category_ids:
+            raise NotFound(f"{s.display_name} has no such card")
+        if before_id == category_id:
+            return
+        if before_id and before_id not in s.category_ids:
+            raise Invalid("before_id must be a card on the set")
+        order = [c for c in s.category_ids if c != category_id]
+        order.insert(order.index(before_id) if before_id else len(order), category_id)
+        s.category_ids = order
+
+    return _mutate_set(db, set_id, apply)
 
 
 def adopt_trip_categories(db: Database, trip_id: str, category_id: str | None = None) -> dict[str, list[Supply]]:

@@ -16,6 +16,7 @@ import { handleNoteClick, handleNoteInput, handleNoteKey, handleNoteSubmit, note
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, supplyByName, target, visibleItems, visibleSupplies } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
+import { addToSet, handleSetClick, handleSetContextMenu, handleSetEscape, handleSetKey, handleSetSubmit, mountSetEditor, setEditorHtml } from './setEditor.js';
 import { esc, initials, storage, toast } from './ui.js';
 
 const me = () => store.currentUserId;
@@ -352,7 +353,7 @@ function layoutCard(el) {
   el.style.gridRowEnd = `span ${Math.ceil(el.getBoundingClientRect().height + gap)}`;
 }
 
-function initMasonry(grid) {
+export function initMasonry(grid) {
   masonryObserver.disconnect();
   grid.classList.add('is-masonry');
   for (const el of grid.children) {
@@ -493,7 +494,7 @@ function assignMenu(anchor) {
 // --- Reordering ------------------------------------------------------------------
 
 /** The item a drop at height `y` would land in front of (null = end of the card), skipping the items being moved. */
-function itemSlot(card, y, moving) {
+export function itemSlot(card, y, moving) {
   const rows = [...card.querySelectorAll('.item[data-drag-id]')].filter((el) => !moving.includes(el.dataset.dragId));
   return rows.find((el) => {
     const r = el.getBoundingClientRect();
@@ -502,7 +503,7 @@ function itemSlot(card, y, moving) {
 }
 
 /** Dropping a card on the left half of another lands in front of it, on the right half after it. */
-const dropsAfter = (card, x) => {
+export const dropsAfter = (card, x) => {
   const r = card.getBoundingClientRect();
   return x > r.left + r.width / 2;
 };
@@ -542,6 +543,20 @@ export function renderBoard() {
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
+  if (store.set) {
+    // The set editor (setEditor.js) takes the board instead of a trip.
+    const sameSet = root.dataset.setId === store.set.id;
+    root.dataset.setId = store.set.id;
+    selectionTripId = null;
+    selected.clear();
+    root.innerHTML = setEditorHtml(store.set);
+    root.classList.remove('has-selection');
+    document.title = `${store.set.display_name} · Standard set · Supply Planner`;
+    mountSetEditor(root);
+    if (sameSet) root.scrollTop = scrollTop;
+    return restoreFocus(root, keep);
+  }
+  delete root.dataset.setId;
   const sameTrip = trip?.id === selectionTripId;
   if (!sameTrip) {
     selected.clear();
@@ -567,14 +582,16 @@ export function renderBoard() {
   const shown = new Set(visibleIds());
   for (const id of selected) if (!shown.has(id)) selected.delete(id);
   syncSelection();
+  restoreFocus(root, keep);
+}
 
-  if (keep) {
-    const input = root.querySelector(`[data-focus-key="${keep.key}"] :is(input, textarea)`);
-    if (input) {
-      input.value = keep.value;
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(keep.start, keep.end);
-    }
+function restoreFocus(root, keep) {
+  if (!keep) return;
+  const input = root.querySelector(`[data-focus-key="${keep.key}"] :is(input, textarea)`);
+  if (input) {
+    input.value = keep.value;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(keep.start, keep.end);
   }
 }
 
@@ -841,12 +858,15 @@ export function initBoard() {
   makeDraggable(root);
 
   // The whole board is the outer drop zone; category cards are inner zones.
+  // With a standard set open, categories and supplies go into the set instead.
   dropZone(root, {
-    accepts: (p) => !!store.trip && ['category', 'supply', 'set', 'user', 'trip', 'meal'].includes(p.type),
-    onDrop: (p) => addToTrip(p.type, p.id),
+    accepts: (p) =>
+      store.set ? ['category', 'supply'].includes(p.type) : !!store.trip && ['category', 'supply', 'set', 'user', 'trip', 'meal'].includes(p.type),
+    onDrop: (p) => (store.set ? addToSet(p.type, p.id) : addToTrip(p.type, p.id)),
   });
 
   root.addEventListener('click', (e) => {
+    if (store.set) return handleSetClick(e);
     const el = e.target.closest('[data-act]');
     if (!el) {
       // Clicking anywhere else on an item row toggles its selection.
@@ -946,6 +966,7 @@ export function initBoard() {
   });
   root.addEventListener('input', (e) => handleNoteInput(e.target));
   root.addEventListener('keydown', (e) => {
+    if (store.set && handleSetKey(e)) return;
     if (handleNoteKey(e)) return;
     if (e.key === 'Enter' && e.target.matches('.add-card')) {
       if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
@@ -962,10 +983,15 @@ export function initBoard() {
     const typing = e.target.closest?.('input:not([type=checkbox]), textarea, select');
     const menuOpen = document.getElementById('ctxMenu').classList.contains('show');
     if (e.key !== 'Escape' || typing || menuOpen || document.querySelector('.modal.show')) return;
-    if (selected.size) clearSelection();
+    if (store.set) handleSetEscape();
+    else if (selected.size) clearSelection();
     else if (reordering) setReordering(false);
   }, true); // capture: run before the context menu closes itself on the same Escape
   root.addEventListener('submit', (e) => {
+    if (store.set) {
+      e.preventDefault();
+      return handleSetSubmit(e.target);
+    }
     if (e.target.closest('.forgot-add')) {
       e.preventDefault();
       return submitForgot(e.target.closest('.forgot-add'));
@@ -989,7 +1015,9 @@ export function initBoard() {
   });
   root.addEventListener('contextmenu', (e) => {
     if (e.target.closest('[data-grip]')) return e.preventDefault(); // a long press on a grip is a drag
-    if (!store.trip || e.target.closest('input, textarea')) return;
+    if (e.target.closest('input, textarea')) return;
+    if (store.set) return handleSetContextMenu(e);
+    if (!store.trip) return;
     const itemEl = e.target.closest('.item');
     if (itemEl) {
       const item = findItem(itemEl.dataset.dragId);

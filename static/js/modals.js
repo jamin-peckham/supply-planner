@@ -1,6 +1,6 @@
 // Modal dialogs: a generic form builder, a confirm dialog and an editor per object type.
 import { api } from './api.js';
-import { canSeeSupply, MEAL_SLOTS, mealDayCount, mealDayLabel, store, UNCATEGORIZED_ID } from './store.js';
+import { MEAL_SLOTS, mealDayCount, mealDayLabel, store, UNCATEGORIZED_ID } from './store.js';
 import { esc, toast } from './ui.js';
 
 let seq = 0;
@@ -202,78 +202,14 @@ export function editSupply(supply = null, preset = {}) {
   });
 }
 
-function setSuppliesField(initial) {
-  const used = (s) => initial.some((r) => r.supply_id === s.id);
-  const supplies = store.supplies.filter((s) => (!s.archived && canSeeSupply(s)) || used(s));
-  const row = (r = {}) => {
-    const supplyId = r.supply_id ?? supplies[0]?.id ?? '';
-    const catId = r.category_id ?? store.maps.supplies.get(supplyId)?.default_category_id ?? UNCATEGORIZED_ID;
-    return `<div class="set-row d-flex gap-2 mb-2">
-      <select class="form-select form-select-sm" data-k="supply_id" aria-label="Supply">${optionList(
-        supplies.map((s) => ({ value: s.id, label: s.display_name })),
-        supplyId,
-      )}</select>
-      <select class="form-select form-select-sm" data-k="category_id" aria-label="Category">${optionList(categoryOptions(), catId)}</select>
-      <input class="form-control form-control-sm set-count" type="number" min="1" value="${r.count ?? 1}" data-k="count" aria-label="Count">
-      <button type="button" class="btn btn-sm btn-outline-danger" data-remove-row aria-label="Remove row"><i class="bi bi-x-lg"></i></button>
-    </div>`;
-  };
-  return {
-    name: 'supplies',
-    label: 'Supplies',
-    type: 'custom',
-    render: () =>
-      supplies.length
-        ? `<div class="set-rows">${initial.map(row).join('')}</div>
-           <button type="button" class="btn btn-sm btn-outline-primary" data-add-row><i class="bi bi-plus-lg"></i> Add supply</button>`
-        : '<p class="text-body-secondary small mb-0">Create some supplies first.</p>',
-    mount(el) {
-      el.addEventListener('click', (e) => {
-        if (e.target.closest('[data-add-row]')) el.querySelector('.set-rows').insertAdjacentHTML('beforeend', row());
-        e.target.closest('[data-remove-row]')?.closest('.set-row').remove();
-      });
-      el.addEventListener('change', (e) => {
-        if (e.target.dataset.k !== 'supply_id') return;
-        const cat = store.maps.supplies.get(e.target.value)?.default_category_id;
-        if (cat) e.target.closest('.set-row').querySelector('[data-k=category_id]').value = cat;
-      });
-    },
-    read: (el) =>
-      [...el.querySelectorAll('.set-row')].map((r) => ({
-        supply_id: r.querySelector('[data-k=supply_id]').value,
-        category_id: r.querySelector('[data-k=category_id]').value,
-        count: Math.max(1, Number(r.querySelector('[data-k=count]').value) || 1),
-      })),
-  };
-}
-
-function categoryChecklist(name, label, selected) {
-  return {
-    name,
-    label,
-    type: 'custom',
-    render: () =>
-      `<div class="check-list">${store.categories
-        .map(
-          (c) => `<div class="form-check"><input class="form-check-input" type="checkbox" value="${c.id}" id="cc-${c.id}"${
-            selected.includes(c.id) ? ' checked' : ''
-          }><label class="form-check-label" for="cc-${c.id}">${esc(c.display_name)}</label></div>`,
-        )
-        .join('')}</div>`,
-    read: (el) => [...el.querySelectorAll('input:checked')].map((i) => i.value),
-  };
-}
-
+/** Name and description of a standard set; its cards and supplies are edited on the set editor board. */
 export function editSet(set = null) {
   return formModal({
     title: set ? `Edit ${set.display_name}` : 'New standard set',
     submitLabel: set ? 'Save' : 'Create',
-    size: 'modal-lg',
     fields: [
-      { name: 'display_name', label: 'Name', value: set?.display_name ?? '', required: true },
+      { name: 'display_name', label: 'Name', value: set?.display_name ?? '', required: true, placeholder: 'e.g. Car camping basics' },
       { name: 'description', label: 'Description', type: 'textarea', value: set?.description ?? '' },
-      setSuppliesField(set?.supplies ?? []),
-      categoryChecklist('category_ids', 'Categories (added to the trip even when empty)', set?.category_ids ?? []),
     ],
     onSubmit: (v) => (set ? api.patch(`/standard-sets/${set.id}`, v) : api.post('/standard-sets', v)),
   });

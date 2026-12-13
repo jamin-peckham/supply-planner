@@ -1,9 +1,10 @@
 // Operations shared by the sidebar and the board: create, edit, remove and
-// "add to trip" for every library object type.
+// "add to trip" (or, while the set editor is open, "add to set") for every library object type.
 import { api } from './api.js';
 import { mineFilterOn } from './board.js';
 import * as modals from './modals.js';
 import { restockMenuItems } from './restock.js';
+import { addToSet } from './setEditor.js';
 import { store } from './store.js';
 import { toast } from './ui.js';
 
@@ -32,10 +33,12 @@ export async function createEntity(type, preset) {
   if (!created) return;
   await store.loadAll();
   if (type === 'trip') store.openTrip(created.id);
+  if (type === 'set') store.openSet(created.id); // fill it in on the set editor
   if (type === 'user' && !store.currentUserId) store.setCurrentUser(created.id);
 }
 
 export async function editEntity(type, id) {
+  if (type === 'set') return store.openSet(id); // sets are edited on their own board
   const obj = get(type, id);
   if (obj && (await TYPES[type].edit(obj))) await store.loadAll();
 }
@@ -56,6 +59,7 @@ export async function removeEntity(type, id) {
   const result = await api.del(`/${TYPES[type].path}/${id}`);
   if (type === 'supply' && result?.archived) toast(`“${obj.display_name}” is still used, so it was archived.`, 'info');
   if (type === 'trip' && store.trip?.id === id) store.openTrip(null);
+  if (type === 'set' && store.set?.id === id) store.openSet(null);
   if (type === 'user' && store.currentUserId === id) store.setCurrentUser(null);
   await store.loadAll();
 }
@@ -66,6 +70,8 @@ export async function removeEntity(type, id) {
  */
 export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = {}) {
   if (type === 'trip') return store.openTrip(id);
+  if (store.set && (type === 'supply' || type === 'category')) return addToSet(type, id, { categoryId });
+  if (type === 'set' && !store.trip) return store.openSet(id); // nothing to apply it to: open it instead
   const trip = requireTrip();
   if (!trip) return;
   const base = `/trips/${trip.id}`;
@@ -177,15 +183,22 @@ export function entityMenu(type, id) {
   const obj = get(type, id);
   if (!obj) return [];
   const isOpenTrip = type === 'trip' && store.trip?.id === id;
-  const items = [
-    {
-      label: type === 'trip' ? (isOpenTrip ? 'Already open' : 'Open') : 'Add to trip',
-      icon: type === 'trip' ? 'bi-box-arrow-in-right' : 'bi-plus-lg',
-      disabled: isOpenTrip || (type !== 'trip' && !store.trip),
-      action: () => addToTrip(type, id),
-    },
-    { label: 'Edit…', icon: 'bi-pencil', action: () => editEntity(type, id) },
-  ];
+  const toSet = !!store.set && (type === 'supply' || type === 'category');
+  const items =
+    type === 'set'
+      ? [
+          { label: store.set?.id === id ? 'Editing now' : 'Edit set', icon: 'bi-pencil-square', disabled: store.set?.id === id, action: () => store.openSet(id) },
+          { label: 'Apply to open trip', icon: 'bi-plus-lg', disabled: !store.trip, action: () => addToTrip(type, id) },
+        ]
+      : [
+          {
+            label: type === 'trip' ? (isOpenTrip ? 'Already open' : 'Open') : toSet ? 'Add to set' : 'Add to trip',
+            icon: type === 'trip' ? 'bi-box-arrow-in-right' : 'bi-plus-lg',
+            disabled: isOpenTrip || (type !== 'trip' && !toSet && !store.trip),
+            action: () => addToTrip(type, id),
+          },
+          { label: 'Edit…', icon: 'bi-pencil', action: () => editEntity(type, id) },
+        ];
   if (type === 'trip') {
     items.push(
       { label: 'Use as template…', icon: 'bi-copy', action: () => cloneFrom(obj) },
@@ -238,8 +251,8 @@ export async function cloneFrom(trip) {
 }
 
 export async function saveAsSet(trip) {
-  if (await modals.setFromTrip(trip)) {
-    toast('Standard set saved.', 'success');
-    await store.loadAll();
-  }
+  const created = await modals.setFromTrip(trip);
+  if (!created) return;
+  await store.loadAll();
+  toast(`Saved “${created.display_name}” as a standard set.`, 'success', { action: { label: 'Edit set', run: () => store.openSet(created.id) } });
 }
