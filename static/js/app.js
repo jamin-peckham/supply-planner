@@ -5,8 +5,16 @@ import { initSidebar, renderSidebar } from './sidebar.js';
 import { store } from './store.js';
 import { storage } from './ui.js';
 
-function tripIdFromHash() {
-  return location.hash.match(/^#\/trip\/([\w-]+)/)?.[1] ?? null;
+const fromHash = (kind) => location.hash.match(new RegExp(`^#/${kind}/([\\w-]+)`))?.[1] ?? null;
+
+/** Open what the URL names (a trip or a standard set), else what was open last time. */
+function openFromHash({ fallback = false } = {}) {
+  const setId = fromHash('set');
+  if (setId) return store.openSet(setId);
+  const tripId = fromHash('trip');
+  if (tripId || !fallback) return store.openTrip(tripId);
+  if (storage.get('openSetId')) return store.openSet(storage.get('openSetId'));
+  store.openTrip(storage.get('openTripId'));
 }
 
 async function main() {
@@ -19,8 +27,8 @@ async function main() {
   });
 
   await store.loadAll();
-  store.openTrip(tripIdFromHash() ?? storage.get('openTripId'));
-  window.addEventListener('hashchange', () => store.openTrip(tripIdFromHash()));
+  openFromHash({ fallback: true });
+  window.addEventListener('hashchange', () => openFromHash());
   store.startPolling();
 }
 

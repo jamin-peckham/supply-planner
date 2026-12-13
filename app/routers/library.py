@@ -6,16 +6,22 @@ from .. import services as svc
 from ..models import (
     Category,
     CategoryIn,
+    CategoryMoveIn,
     CategoryPatch,
     Meal,
     MealIn,
     MealPatch,
+    SetEntriesIn,
+    SetMoveIn,
+    SetSupplyCountIn,
+    SetSupplyIn,
     StandardSet,
     StandardSetIn,
     StandardSetPatch,
     Supply,
     SupplyIn,
     SupplyPatch,
+    TripCategoryIn,
     User,
     UserIn,
     UserPatch,
@@ -153,6 +159,44 @@ def get_standard_set(set_id: str) -> StandardSet:
 @router.patch("/standard-sets/{set_id}")
 def update_standard_set(set_id: str, body: StandardSetPatch) -> StandardSet:
     return svc.update_standard_set(get_db(), set_id, body)
+
+
+# Editing a set in place: rows are (supply_id, category_id) pairs, cards are category ids.
+
+
+@router.post("/standard-sets/{set_id}/supplies")
+def add_set_supply(set_id: str, body: SetSupplyIn) -> StandardSet:
+    return svc.add_set_supply(get_db(), set_id, body)
+
+
+@router.put("/standard-sets/{set_id}/supplies/count")
+def set_set_supply_count(set_id: str, body: SetSupplyCountIn) -> StandardSet:
+    return svc.set_set_supply_count(get_db(), set_id, body)
+
+
+@router.post("/standard-sets/{set_id}/supplies/move")
+def move_set_supplies(set_id: str, body: SetMoveIn) -> StandardSet:
+    return svc.move_set_supplies(get_db(), set_id, body)
+
+
+@router.post("/standard-sets/{set_id}/supplies/remove")
+def remove_set_supplies(set_id: str, body: SetEntriesIn) -> StandardSet:
+    return svc.remove_set_supplies(get_db(), set_id, body.entries)
+
+
+@router.post("/standard-sets/{set_id}/categories")
+def add_set_category(set_id: str, body: TripCategoryIn) -> StandardSet:
+    return svc.add_set_category(get_db(), set_id, body.category_id, body.new_name)
+
+
+@router.post("/standard-sets/{set_id}/categories/move")
+def move_set_category(set_id: str, body: CategoryMoveIn) -> StandardSet:
+    return svc.move_set_category(get_db(), set_id, body.category_id, body.before_id)
+
+
+@router.delete("/standard-sets/{set_id}/categories/{category_id}")
+def remove_set_category(set_id: str, category_id: str) -> StandardSet:
+    return svc.remove_set_category(get_db(), set_id, category_id)
 
 
 @router.delete("/standard-sets/{set_id}", status_code=204)
