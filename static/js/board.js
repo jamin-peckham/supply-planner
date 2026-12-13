@@ -57,6 +57,8 @@ function loadFilter() {
 const filter = loadFilter();
 const saveFilter = () => storage.set('boardFilters', filter);
 const filtering = () => filter.mine || filter.states.length > 0;
+/** A filter that actually narrows the items (Mine does nothing until I pick who I am). */
+const narrowing = () => mineFilterOn() || filter.states.length > 0;
 /** The Mine filter is on (and I know who I am). The meal planner uses it to show my meals. */
 export const mineFilterOn = () => filter.mine && !!me();
 
@@ -288,14 +290,36 @@ function supplyOptions(trip, categoryId) {
     .join('');
 }
 
+/**
+ * Cards to draw. While a filter narrows the items, a card with nothing left to show is
+ * hidden; with no filter, empty cards stay so people can drop supplies in. Reordering
+ * shows every card so the order makes sense.
+ */
+function shownCategories(trip) {
+  if (!narrowing() || reordering) return trip.category_ids;
+  const ids = new Set(visibleItems(trip).filter((i) => matchesFilter(trip, i)).map((i) => i.category_id));
+  return trip.category_ids.filter((c) => ids.has(c));
+}
+
+function hiddenNoteHtml(hidden) {
+  if (!hidden) return '';
+  const what = hidden === 1 ? '1 category has' : `${hidden} categories have`;
+  return `<div class="filter-hidden-note small text-body-secondary">
+    <i class="bi bi-funnel"></i> ${what} nothing matching the filter.
+    <button type="button" class="btn btn-sm btn-link p-0 align-baseline" data-act="filter-clear">Show everything</button>
+  </div>`;
+}
+
 function tripHtml(trip) {
-  const cards = trip.category_ids.map((c) => cardHtml(trip, c)).join('');
+  const shownCats = shownCategories(trip);
+  const cards = shownCats.map((c) => cardHtml(trip, c)).join('');
   const body =
     view === 'meals'
       ? mealsHtml(trip)
       : view === 'notes'
         ? notesHtml(trip)
         : `${forgotHtml(trip)}
+    ${hiddenNoteHtml(trip.category_ids.length - shownCats.length)}
     <div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>

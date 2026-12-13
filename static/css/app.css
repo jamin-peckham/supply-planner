@@ -393,6 +393,10 @@ body {
   padding-inline: 0.25rem;
 }
 
+.filter-hidden-note {
+  margin: 0 0 0.75rem;
+}
+
 .members {
   display: flex;
   flex-wrap: wrap;

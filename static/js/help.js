@@ -19,7 +19,7 @@ const PAGES = [
         <li><span class="help-swatch">${chip('chip-packed', 'A', '<i class="bi bi-check-lg"></i>')}</span>
           <span><strong>Packed</strong><br>all packed = crossed out</span></li>
       </ol>
-      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you.</p>`,
+      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you. The filter buttons narrow by state, and hide cards with nothing left.</p>`,
   },
   {
     title: 'Just for me',
