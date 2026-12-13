@@ -293,3 +293,15 @@ def test_trip_notes_in_markdown_resource(seeded):
     call("add_trip_note", trip="Lake", text="Campsite 12\nCheck-in 3pm", who="Bob", pinned=True)
     md = trip_resource(seeded["id"])
     assert "## Notes\n- 📌 Bob: Campsite 12\n  Check-in 3pm" in md
+
+
+def test_search_library_marks_and_skips_supplies_in_trip(seeded):
+    call("create_supply", name="Lantern")
+    call("add_items", trip="Lake", items=[{"name": "Stove", "category": "Cooking"}])
+    marked = {s["name"]: s.get("in_trip", False) for s in call("search_library", kind="supplies", trip="Lake")}
+    assert marked == {"Lantern": False, "Stove": True}
+    assert [s["name"] for s in call("search_library", kind="supplies", trip="Lake", exclude_in_trip=True)] == ["Lantern"]
+    # without a trip nothing is marked
+    assert all("in_trip" not in s for s in call("search_library", kind="supplies"))
+    with pytest.raises(ToolError, match="needs a trip"):
+        call("search_library", kind="supplies", exclude_in_trip=True)
