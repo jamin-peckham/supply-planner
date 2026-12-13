@@ -384,14 +384,23 @@ def get_meals(trip: str, only_missing: bool = False, owner: str | None = None) -
 @mcp.tool(annotations=READ)
 @_tool_errors
 def search_library(
-    kind: Literal["users", "categories", "supplies", "standard_sets", "meals"], query: str = ""
+    kind: Literal["users", "categories", "supplies", "standard_sets", "meals"],
+    query: str = "",
+    trip: str | None = None,
+    exclude_in_trip: bool = False,
 ) -> list[dict[str, Any]]:
     """Search the reusable library. Empty query lists everything of that kind.
 
     Reuse existing supplies, standard sets and meals before inventing new ones.
+    For supplies, pass `trip` to mark those already on it (`in_trip: true`), or also set
+    `exclude_in_trip` to list only supplies the trip doesn't have yet, e.g. when
+    suggesting additions. Adding a supply that is already on a card raises its count.
     """
     db = get_db()
     key = query.strip().casefold()
+    if exclude_in_trip and not trip:
+        raise svc.Invalid("exclude_in_trip needs a trip")
+    in_trip = {i.supply_id for i in _trip(db, trip).items} if trip else set()
 
     def hit(name: str) -> bool:
         return key in name.casefold()
@@ -409,9 +418,10 @@ def search_library(
                 "default_count": s.default_count,
                 **({"per_person": True} if s.per_person else {}),
                 **({"notes": s.notes} if s.notes else {}),
+                **({"in_trip": True} if s.id in in_trip else {}),
             }
             for s in db.supplies.all()
-            if not s.archived and hit(s.display_name)
+            if not s.archived and hit(s.display_name) and not (exclude_in_trip and s.id in in_trip)
         ]
     if kind == "meals":
         return [

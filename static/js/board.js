@@ -270,15 +270,20 @@ function cardHtml(trip, categoryId) {
     <ul class="items">${body}</ul>
     <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="${mineFilterOn() ? 'Add for me…' : 'Add supply…'}" aria-label="Add supply to ${esc(name)}${mineFilterOn() ? ', just for you' : ''}">
-      <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
+      <datalist id="supplyOptions-${categoryId}">${supplyOptions(trip, categoryId)}</datalist>
     </form>
   </article>`;
 }
 
-/** Autocomplete for a card's quick-add: library supplies whose default category is this one. */
-function supplyOptions(categoryId) {
+/**
+ * Autocomplete for a card's quick-add: library supplies whose default category is this
+ * one, minus those already in the trip (the same ones the sidebar greys out). Typing an
+ * in-trip supply's full name still works and raises its count.
+ */
+function supplyOptions(trip, categoryId) {
+  const inTrip = new Set(visibleItems(trip).map((i) => i.supply_id));
   return store.supplies
-    .filter((s) => !s.archived && s.default_category_id === categoryId)
+    .filter((s) => !s.archived && s.default_category_id === categoryId && !inTrip.has(s.id))
     .map((s) => `<option value="${esc(s.display_name)}"></option>`)
     .join('');
 }
