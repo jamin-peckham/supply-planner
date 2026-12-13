@@ -389,3 +389,62 @@ def test_search_library_in_trip_follows_viewer(seeded):
     assert [s["name"] for s in for_bob] == ["Lantern"]
     for_alice = call("search_library", kind="supplies", trip="Lake", viewer="Alice Smith")
     assert [(s["name"], s.get("in_trip", False)) for s in for_alice] == [("Lantern", False)]
+
+
+def test_standard_set_tools(seeded):
+    s = call(
+        "create_standard_set",
+        name="Car camping",
+        description="The usual",
+        items=[{"name": "Stove", "category": "Cooking", "count": 2}, {"name": "Tent", "category": "Shelter"}],
+        categories=["First aid"],
+    )
+    assert [c["category"] for c in s["cards"]] == ["First aid", "Cooking", "Shelter"]
+    assert s["cards"][1]["supplies"] == [{"name": "Stove", "count": 2}]
+
+    s = call("add_to_standard_set", standard_set="car camping", items=[{"name": "Stove", "category": "Cooking"}, {"name": "Lantern"}])
+    cards = {c["category"]: c["supplies"] for c in s["cards"]}
+    assert cards["Cooking"] == [{"name": "Stove", "count": 3}]  # re-adding raised the count
+    assert cards["Uncategorized"] == [{"name": "Lantern", "count": 1}]
+
+    s = call(
+        "update_standard_set_items",
+        standard_set="Car camping",
+        changes=[{"item": "Lantern", "move_to": "Shelter", "count": 2}, {"item": "stove", "count": 1}],
+    )
+    cards = {c["category"]: c["supplies"] for c in s["cards"]}
+    assert cards["Shelter"] == [{"name": "Tent", "count": 1}, {"name": "Lantern", "count": 2}]
+    assert cards["Cooking"] == [{"name": "Stove", "count": 1}]
+
+    s = call("update_standard_set", standard_set="Car camping", name="Camping", move_category="First aid")
+    assert s["name"] == "Camping" and s["cards"][-1]["category"] == "First aid"
+
+    s = call("remove_from_standard_set", standard_set="Camping", items=[{"item": "Tent"}], categories=["First aid"])
+    assert [c["category"] for c in s["cards"]] == ["Cooking", "Shelter", "Uncategorized"]
+    assert call("get_standard_set", standard_set="Camping") == s
+
+    with pytest.raises(ToolError, match="No 'Tent'"):
+        call("remove_from_standard_set", standard_set="Camping", items=[{"item": "Tent"}])
+
+    trip = call("apply_standard_set", trip="Lake", standard_set="Camping")
+    assert {c["category"] for c in trip["categories"]} >= {"Cooking", "Shelter"}
+
+    assert call("delete_standard_set", standard_set="Camping") == {"deleted": "Camping"}
+    assert call("search_library", kind="standard_sets") == []
+
+
+def test_standard_set_rows_on_several_cards_need_a_category(seeded):
+    call("create_standard_set", name="Kit", items=[{"name": "Rope", "category": "Camp"}, {"name": "Rope", "category": "Boat"}])
+    with pytest.raises(ToolError, match="several cards"):
+        call("update_standard_set_items", standard_set="Kit", changes=[{"item": "Rope", "count": 3}])
+    s = call("update_standard_set_items", standard_set="Kit", changes=[{"item": "Rope", "category": "Boat", "count": 3}])
+    assert {c["category"]: c["supplies"] for c in s["cards"]}["Boat"] == [{"name": "Rope", "count": 3}]
+
+
+def test_get_standard_set_hides_other_peoples_personal_supplies(seeded):
+    call("create_supply", name="Pillow", personal_to="Bob")
+    call("create_standard_set", name="Sleep", items=[{"name": "Pillow", "category": "Bed"}], viewer="Bob")
+    everyone = call("get_standard_set", standard_set="Sleep")
+    assert everyone["cards"][0]["supplies"] == [{"name": "Pillow", "count": 1, "personal_to": "Bob"}]
+    assert call("get_standard_set", standard_set="Sleep", viewer="Bob") == everyone
+    assert call("get_standard_set", standard_set="Sleep", viewer="Alice Smith")["cards"][0]["supplies"] == []

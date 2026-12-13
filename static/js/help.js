@@ -1,4 +1,4 @@
-// Help panel inside the trip header: collapsed by default, opened with the ? button.
+// Help panel inside the trip (or set editor) header: collapsed by default, opened with the ? button.
 // Pages sit between full-height previous/next arrows. To add a page, append an entry to
 // PAGES: { title, html }. Open/closed and the current page last for the browser session.
 import { esc, session } from './ui.js';
@@ -46,6 +46,16 @@ const PAGES = [
       <p class="mb-2"><i class="bi bi-pin-angle-fill"></i> <strong>Pin</strong> a note to keep it at the top. Links are clickable.</p>
       <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
   },
+  {
+    title: 'Standard sets',
+    html: `<p class="mb-2"><i class="bi bi-collection"></i> A <strong>standard set</strong> is a reusable bundle of cards and supplies,
+        like “Car camping basics”. Open one from <em>Standard Sets</em> in the library (double-click, or right-click and <em>Edit set</em>).</p>
+      <p class="mb-2">The set editor works like a trip board: add supplies by typing on a card or dragging them from the library,
+        use <i class="bi bi-dash"></i> / <i class="bi bi-plus"></i> for how many, drag rows and cards to reorder.</p>
+      <p class="mb-2"><strong>Apply to trip…</strong> adds the set's cards and supplies to a trip, skipping what's already there.
+        Or drag the set onto an open trip.</p>
+      <p class="help-foot">Your own supplies in a set are only added to trips you're on. Save a trip as a set from its <strong>…</strong> menu.</p>`,
+  },
 ];
 
 let open = session.get('helpOpen', false) === true;
@@ -67,6 +77,14 @@ export function turnHelpPage(step) {
 export function helpToggleHtml() {
   return `<button type="button" class="btn btn-sm btn-outline-secondary${open ? ' active' : ''}" data-act="help-toggle"
     aria-expanded="${open}" aria-controls="tripHelp" title="${open ? 'Hide help' : 'Help'}" aria-label="${open ? 'Hide help' : 'Show help'}"><i class="bi bi-question-lg"></i></button>`;
+}
+
+/** Jump to the page with this title (e.g. the set editor opens help on its own page). */
+export function showHelpPage(title) {
+  const i = PAGES.findIndex((p) => p.title === title);
+  if (i < 0) return;
+  page = i;
+  session.set('helpPage', page);
 }
 
 export function helpHtml() {

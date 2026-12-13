@@ -5,6 +5,7 @@
 import { addToTrip, createEntity, editEntity, entityMenu } from './actions.js';
 import { showContextMenu } from './contextMenu.js';
 import { makeDraggable } from './dnd.js';
+import { visibleRows } from './setEditor.js';
 import { store, UNCATEGORIZED_ID, visibleItems, visibleSupplies } from './store.js';
 import { esc, storage } from './ui.js';
 
@@ -46,7 +47,7 @@ const SECTIONS = [
       { type: 'category', label: 'New category', icon: 'bi-tags' },
       { type: 'supply', label: 'New supply', icon: 'bi-backpack' },
     ],
-    addTitle: 'Add category card to trip',
+    addTitle: () => (store.set ? 'Add category card to set' : 'Add category card to trip'),
   },
   {
     // Reusable meals with their ingredients, for the trip's meal planner.
@@ -65,26 +66,34 @@ const SECTIONS = [
     title: 'Standard Sets',
     icon: 'bi-collection',
     list: (s) => s.sets,
-    subtitle: (x) => `${plural(x.supplies.length, 'supply', 'supplies')} · ${plural(x.category_ids.length, 'category', 'categories')}`,
-    addTitle: 'Apply set to trip',
+    subtitle: (x) => `${plural(visibleRows(x).length, 'supply', 'supplies')} · ${plural(x.category_ids.length, 'category', 'categories')}`,
+    // With no trip open there's nothing to apply a set to, so + opens it in the set editor.
+    addTitle: () => (store.trip ? 'Apply set to trip' : 'Edit set'),
+    addIcon: () => (store.trip ? 'bi-plus-lg' : 'bi-pencil-square'),
   },
 ];
 
 const SUPPLY_ENTRY = {
   type: 'supply',
   subtitle: (x) => (x.default_count > 1 ? `×${x.default_count}` : ''),
-  addTitle: 'Add to trip (default category)',
+  addTitle: () => (store.set ? 'Add to set (default category)' : 'Add to trip (default category)'),
 };
 
 const expanded = storage.get('sidebarExpanded', { trip: true, category: true });
 const collapsedCats = new Set(storage.get('sidebarCollapsedCategories', []));
 const filters = {};
 
-// Ids of library objects the open trip already uses, so the sidebar can grey them out.
-// Entries stay usable: a supply can sit on more than one card.
+// Ids of library objects the open trip (or set) already uses, so the sidebar can grey
+// them out. Entries stay usable: a supply can sit on more than one card.
 let inTrip = { user: new Set(), category: new Set(), supply: new Set(), meal: new Set() };
 
 function computeInTrip(trip) {
+  if (store.set) {
+    return {
+      category: new Set(store.set.category_ids),
+      supply: new Set(visibleRows(store.set).map((r) => r.supply_id)),
+    };
+  }
   return {
     user: new Set(trip?.member_ids ?? []),
     category: new Set(trip?.category_ids ?? []),
@@ -95,19 +104,22 @@ function computeInTrip(trip) {
 
 function entryHtml(section, obj, sub = section.subtitle(obj), tag = 'li') {
   const s = store;
-  const active = section.type === 'trip' && s.trip?.id === obj.id;
+  const active = (section.type === 'trip' && s.trip?.id === obj.id) || (section.type === 'set' && s.set?.id === obj.id);
   const me = section.type === 'user' && s.currentUserId === obj.id;
   const used = !!inTrip[section.type]?.has(obj.id);
+  const where = s.set ? 'set' : 'trip';
+  const addTitle = typeof section.addTitle === 'function' ? section.addTitle() : section.addTitle;
+  const addIcon = (typeof section.addIcon === 'function' ? section.addIcon() : section.addIcon) || 'bi-plus-lg';
   return `<${tag} class="lib-entry${active ? ' active' : ''}${used ? ' in-trip' : ''}" tabindex="0" draggable="true"
-      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ` title="${section.type === 'supply' ? 'Already in this trip. Add it again to raise the count.' : 'Already in this trip'}"` : ''}>
+      data-drag-type="${section.type}" data-drag-id="${obj.id}" data-drag-name="${esc(obj.display_name)}"${used ? ` title="${section.type === 'supply' ? `Already in this ${where}. Add it again to raise the count.` : `Already in this ${where}`}"` : ''}>
     <div class="lib-entry-text">
       <span class="lib-entry-name">${esc(obj.display_name)}${me ? ' <i class="bi bi-person-check text-primary" title="You"></i>' : ''}${
         obj.personal_to ? ' <i class="bi bi-lock-fill item-personal" title="Just for you: nobody else sees this supply" aria-label="Just for you"></i>' : ''
       }</span>
       ${sub ? `<small class="lib-entry-sub">${esc(sub)}</small>` : ''}
     </div>
-    <button type="button" class="btn btn-icon" data-act="add" title="${esc(section.addTitle)}" aria-label="${esc(section.addTitle)}">
-      <i class="bi ${section.addIcon || 'bi-plus-lg'}"></i></button>
+    <button type="button" class="btn btn-icon" data-act="add" title="${esc(addTitle)}" aria-label="${esc(addTitle)}">
+      <i class="bi ${addIcon}"></i></button>
   </${tag}>`;
 }
 

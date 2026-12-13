@@ -38,6 +38,12 @@ from .models import (
     MealSlot,
     NoteIn,
     NotePatch,
+    SetEntryRef,
+    SetMoveIn,
+    SetSupplyCountIn,
+    SetSupplyIn,
+    StandardSetIn,
+    StandardSetPatch,
     Status,
     SupplyIn,
     SupplyPatch,
@@ -73,6 +79,10 @@ and an ingredient checklist (checked = taken care of). get_meals lists them and 
 Trip notes are free-form text everyone on the trip shares (gate codes, directions, who's
 driving): get_trip_notes reads them; add_trip_note, update_trip_note (edit text, pin) and
 remove_trip_note change them. Pinned notes come first.
+Standard sets are reusable bundles of cards and supplies (e.g. "Car camping basics") that
+apply_standard_set merges into a trip: get_standard_set shows one; create_standard_set,
+add_to_standard_set, update_standard_set_items, remove_from_standard_set and
+update_standard_set (rename, reorder cards) edit it.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -936,6 +946,228 @@ def save_trip_as_standard_set(trip: str, name: str) -> dict[str, Any]:
     with db.lock:
         sset = svc.standard_set_from_trip(db, _trip(db, trip).id, name)
         return {"id": sset.id, "name": sset.display_name, "supplies": len(sset.supplies), "categories": len(sset.category_ids)}
+
+
+# --- Standard set tools ------------------------------------------------------------
+
+
+class SetItemSpec(BaseModel):
+    name: str = Field(description="Supply name or id; reuses the library supply or creates a new one")
+    category: str | None = Field(None, description="Card (category name or id); created if new. Defaults to the supply's default category")
+    count: int | None = Field(None, ge=1, description="How many a trip needs. Defaults to the supply's default count")
+
+
+class SetItemChange(BaseModel):
+    item: str = Field(description="Supply name or id of a row on the set")
+    category: str | None = Field(None, description="The card it is on, when the supply is on more than one")
+    count: int | None = Field(None, ge=1, description="New count")
+    move_to: str | None = Field(None, description="Move it to this card (category name or id; created if new)")
+
+
+class SetItemRef(BaseModel):
+    item: str = Field(description="Supply name or id of a row on the set")
+    category: str | None = Field(None, description="The card it is on, when the supply is on more than one")
+
+
+def _set_row(db: Database, sset: Any, item: str, category: str | None = None) -> SetEntryRef:
+    """Resolve a row of a set by its supply (name or id), narrowed by card when given."""
+    key = item.strip()
+    rows = [r for r in sset.supplies if r.supply_id == key] or [
+        r for r in sset.supplies if _name(db.supplies, r.supply_id).casefold() == key.casefold()
+    ]
+    if category is not None:
+        cid = _resolve(db.categories, category, "category").id
+        rows = [r for r in rows if r.category_id == cid]
+    if len(rows) == 1:
+        return SetEntryRef(supply_id=rows[0].supply_id, category_id=rows[0].category_id)
+    if not rows:
+        raise ToolError(f"No '{item}' on standard set '{sset.display_name}'{f' in {category}' if category else ''}.")
+    raise ToolError(
+        f"'{item}' is on several cards of '{sset.display_name}': "
+        + ", ".join(_name(db.categories, r.category_id) for r in rows)
+        + ". Pass category."
+    )
+
+
+def _standard_set_view(db: Database, sset: Any, viewer: str | None = None) -> dict[str, Any]:
+    viewer_id = _user_id(db, viewer)
+
+    def shown(row: Any) -> bool:
+        supply = db.supplies.get(row.supply_id)
+        return viewer is None or supply is None or svc.visible_to(supply, viewer_id)
+
+    def row_view(row: Any) -> dict[str, Any]:
+        supply = db.supplies.get(row.supply_id)
+        return {
+            "name": _name(db.supplies, row.supply_id),
+            "count": row.count,
+            **({"per_person": True} if supply and supply.per_person else {}),
+            **({"personal_to": _name(db.users, supply.personal_to)} if supply and supply.personal_to else {}),
+        }
+
+    rows = [r for r in sset.supplies if shown(r)]
+    return {
+        "id": sset.id,
+        "name": sset.display_name,
+        "description": sset.description,
+        "cards": [
+            {"category": _name(db.categories, cid), "supplies": [row_view(r) for r in rows if r.category_id == cid]}
+            for cid in sset.category_ids
+        ],
+    }
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def get_standard_set(standard_set: str, viewer: str | None = None) -> dict[str, Any]:
+    """A standard set laid out like a trip board: its cards (categories) in order, each with its supplies and counts.
+
+    Applying a set to a trip adds every card (even empty ones) and supply. per_person supplies
+    become one per trip member. viewer: see it as this person does (name or id): other
+    people's personal supplies are left out.
+    """
+    db = get_db()
+    return _standard_set_view(db, _resolve(db.standard_sets, standard_set, "standard set"), viewer)
+
+
+def _add_to_set(db: Database, set_id: str, items: list[SetItemSpec], categories: list[str], viewer: str | None) -> Any:
+    viewer_id = _user_id(db, viewer)
+    sset = db.standard_sets.get(set_id)
+    for c in categories:
+        sset = svc.add_set_category(db, set_id, _category_id(db, c), None)
+    for spec in items:
+        by_id = spec.name in db.supplies
+        body = SetSupplyIn(
+            supply_id=spec.name if by_id else None,
+            new_name=None if by_id else spec.name,
+            category_id=_category_id(db, spec.category) if spec.category else None,
+            count=spec.count,
+            viewer_id=viewer_id,
+        )
+        sset = svc.add_set_supply(db, set_id, body)
+    return sset
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def create_standard_set(
+    name: str,
+    description: str = "",
+    items: list[SetItemSpec] | None = None,
+    categories: list[str] | None = None,
+    viewer: str | None = None,
+) -> dict[str, Any]:
+    """Create a reusable standard set (e.g. "Car camping basics") to apply to trips later.
+
+    items: supplies with their card and count; unknown supplies and categories are added
+    to the library. categories: extra cards to include even while empty. viewer: who is
+    asking (name or id), so supply names only match supplies they can see.
+    To start from an existing trip, use save_trip_as_standard_set instead.
+    """
+    db = get_db()
+    with db.lock:
+        sset = svc.create_standard_set(db, StandardSetIn(display_name=name, description=description))
+        sset = _add_to_set(db, sset.id, items or [], categories or [], viewer)
+        return _standard_set_view(db, sset, viewer)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_standard_set(
+    standard_set: str,
+    name: str | None = None,
+    description: str | None = None,
+    move_category: str | None = None,
+    before_category: str | None = None,
+) -> dict[str, Any]:
+    """Rename a standard set, change its description, or reorder its cards.
+
+    move_category moves that card in front of before_category (omit it to move the card last).
+    """
+    db = get_db()
+    with db.lock:
+        sset = _resolve(db.standard_sets, standard_set, "standard set")
+        patch = {k: v for k, v in {"display_name": name, "description": description}.items() if v is not None}
+        if patch:
+            sset = svc.update_standard_set(db, sset.id, StandardSetPatch(**patch))
+        if move_category:
+            cid = _resolve(db.categories, move_category, "category").id
+            before = _resolve(db.categories, before_category, "category").id if before_category else None
+            sset = svc.move_set_category(db, sset.id, cid, before)
+        return _standard_set_view(db, sset)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def add_to_standard_set(
+    standard_set: str,
+    items: list[SetItemSpec] | None = None,
+    categories: list[str] | None = None,
+    viewer: str | None = None,
+) -> dict[str, Any]:
+    """Add supplies (and optionally empty cards) to a standard set in bulk.
+
+    Unknown supplies and categories are added to the library. A supply appears once per
+    card: adding it again raises that row's count by `count` (default: the supply's default count).
+    """
+    db = get_db()
+    with db.lock:
+        sset = _resolve(db.standard_sets, standard_set, "standard set")
+        return _standard_set_view(db, _add_to_set(db, sset.id, items or [], categories or [], viewer), viewer)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_standard_set_items(standard_set: str, changes: list[SetItemChange]) -> dict[str, Any]:
+    """Change rows of a standard set in bulk: set a count, or move a supply to another card.
+
+    Moving a supply onto a card that already has it merges the two rows (counts add up).
+    """
+    db = get_db()
+    with db.lock:
+        sset = _resolve(db.standard_sets, standard_set, "standard set")
+        for ch in changes:
+            ref = _set_row(db, sset, ch.item, ch.category)
+            if ch.count is not None:
+                sset = svc.set_set_supply_count(db, sset.id, SetSupplyCountIn(**ref.model_dump(), count=ch.count))
+            if ch.move_to is not None:
+                cid = _category_id(db, ch.move_to)
+                if cid != ref.category_id:
+                    sset = svc.move_set_supplies(db, sset.id, SetMoveIn(entries=[ref], category_id=cid))
+        return _standard_set_view(db, sset)
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def remove_from_standard_set(
+    standard_set: str,
+    items: list[SetItemRef] | None = None,
+    categories: list[str] | None = None,
+) -> dict[str, Any]:
+    """Take supplies, or whole cards (with every supply on them), off a standard set.
+
+    Library supplies and categories stay; trips the set was applied to are not changed.
+    """
+    db = get_db()
+    with db.lock:
+        sset = _resolve(db.standard_sets, standard_set, "standard set")
+        refs = [_set_row(db, sset, r.item, r.category) for r in items or []]
+        if refs:
+            sset = svc.remove_set_supplies(db, sset.id, refs)
+        for c in categories or []:
+            sset = svc.remove_set_category(db, sset.id, _resolve(db.categories, c, "category").id)
+        return _standard_set_view(db, sset)
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def delete_standard_set(standard_set: str) -> dict[str, Any]:
+    """Delete a standard set from the library. Trips it was applied to keep their items."""
+    db = get_db()
+    with db.lock:
+        sset = _resolve(db.standard_sets, standard_set, "standard set")
+        svc.delete_standard_set(db, sset.id)
+        return {"deleted": sset.display_name}
 
 
 @mcp.tool(annotations=WRITE)

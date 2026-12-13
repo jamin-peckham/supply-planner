@@ -340,6 +340,39 @@ class StandardSetPatch(BaseModel):
     supplies: list[SetSupply] | None = None
 
 
+class SetEntryRef(BaseModel):
+    """One row of a standard set: a supply on a category card (a supply appears once per card)."""
+
+    supply_id: str
+    category_id: str
+
+
+class SetSupplyIn(BaseModel):
+    """Add a supply to a standard set. Unknown names become new library supplies."""
+
+    supply_id: str | None = None
+    new_name: str | None = None
+    category_id: str | None = None  # default: the supply's default category
+    count: int | None = Field(default=None, ge=1)  # default: the supply's default count
+    before: SetEntryRef | None = None  # row to land in front of; None = end of the card
+    viewer_id: str | None = None  # who is adding: name lookups only match supplies they can see
+    personal: bool = False  # a new supply is the viewer's own
+
+
+class SetSupplyCountIn(SetEntryRef):
+    count: int = Field(ge=1)
+
+
+class SetEntriesIn(BaseModel):
+    entries: list[SetEntryRef]
+
+
+class SetMoveIn(BaseModel):
+    entries: list[SetEntryRef]
+    category_id: str
+    before: SetEntryRef | None = None  # row to land in front of; None = end of the card
+
+
 class MealIn(BaseModel):
     display_name: str
     description: str = ""
