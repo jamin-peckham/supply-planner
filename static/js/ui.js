@@ -11,16 +11,29 @@ export function initials(name) {
   return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts.at(-1)[0] : '')).toUpperCase() || '?';
 }
 
-export function toast(message, variant = 'secondary') {
+const MAX_TOASTS = 4; // older ones are dropped so quick edits don't bury the screen
+
+/**
+ * Show a short message. `action` ({ label, run }) adds a button, e.g. Undo; such a
+ * toast stays a little longer, and the button closes it.
+ */
+export function toast(message, variant = 'secondary', { action, delay } = {}) {
   const host = document.getElementById('toasts');
   const el = document.createElement('div');
   el.className = `toast align-items-center text-bg-${variant} border-0`;
   el.setAttribute('role', 'alert');
-  el.innerHTML = `<div class="d-flex"><div class="toast-body">${esc(message)}</div>
+  const button = action ? `<button type="button" class="btn btn-sm btn-light toast-action my-auto">${esc(action.label)}</button>` : '';
+  el.innerHTML = `<div class="d-flex"><div class="toast-body">${esc(message)}</div>${button}
     <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div>`;
   host.append(el);
-  const t = bootstrap.Toast.getOrCreateInstance(el, { delay: 4000 });
+  const t = bootstrap.Toast.getOrCreateInstance(el, { delay: delay ?? (action ? 8000 : 4000) });
   el.addEventListener('hidden.bs.toast', () => el.remove());
+  el.querySelector('.toast-action')?.addEventListener('click', () => {
+    t.hide();
+    action.run();
+  });
+  const shown = [...host.querySelectorAll('.toast')];
+  for (const old of shown.slice(0, Math.max(0, shown.length - MAX_TOASTS))) old.remove();
   t.show();
 }
 

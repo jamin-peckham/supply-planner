@@ -115,6 +115,20 @@ def test_remove_and_rename(seeded):
     assert trip["categories"] == []
 
 
+def test_update_category_items(seeded):
+    call("add_items", trip="Lake", items=[{"name": "Tent", "category": "Shelter", "owner": "Alice Smith"}, {"name": "Tarp", "category": "Shelter"}])
+    trip = call("update_category_items", trip="Lake", category="Shelter", status="owned")
+    tent, tarp = trip["categories"][0]["items"]
+    assert tent["bringing"][0]["status"] == "owned" and tarp["bringing"] == []
+    trip = call("update_category_items", trip="Lake", category="Shelter", packed=True)
+    assert trip["categories"][0]["items"][0]["bringing"][0]["packed"] is True
+    with pytest.raises(ToolError, match="Give status"):
+        call("update_category_items", trip="Lake", category="Shelter")
+    call("create_trip", name="Beach")
+    with pytest.raises(ToolError, match="not on this trip"):
+        call("update_category_items", trip="Beach", category="Shelter", status="owned")
+
+
 def test_trip_resource_markdown(seeded):
     from app.mcp_server import trip_markdown
     from app.storage import get_db
@@ -259,6 +273,74 @@ def test_viewer_hides_other_peoples_personal_items(seeded):
     assert "Book (needed)" in call("trip_gaps", trip="Lake")["bringing_by_person"]["Bob"]
 
 
+def test_undo_removal_tools(seeded):
+    call("add_items", trip="Lake", items=[{"name": "Rope", "category": "Gear"}, {"name": "Tarp", "category": "Gear"}, {"name": "Stove", "category": "Cooking"}])
+    trip = call("remove_items", trip="Lake", items=["Rope", "Tarp"])
+    assert trip["totals"]["items"] == 1 and trip["removal_id"]
+    trip = call("remove_category_from_trip", trip="Lake", category="Cooking")
+    assert trip["categories"] == [{"category": "Gear", "items": []}]
+    removed = call("recently_removed", trip="Lake")
+    assert removed[0]["categories"] == ["Cooking"] and removed[0]["items"] == [{"name": "Stove", "category": "Cooking"}]
+    assert [i["name"] for i in removed[1]["items"]] == ["Rope", "Tarp"]
+    # default: the latest removal
+    trip = call("undo_removal", trip="Lake")
+    assert [c["category"] for c in trip["categories"]] == ["Gear", "Cooking"]
+    trip = call("undo_removal", trip="Lake", removal=removed[1]["id"])
+    assert [c["category"] for c in trip["categories"]] == ["Gear", "Cooking"]
+    assert [i["name"] for i in trip["categories"][0]["items"]] == ["Rope", "Tarp"]
+    assert call("recently_removed", trip="Lake") == []
+    with pytest.raises(ToolError, match="Nothing to undo"):
+        call("undo_removal", trip="Lake")
+
+
+def test_trip_notes_tools(seeded):
+    out = call("add_trip_note", trip="Lake", text="Gate code 4512", who="Alice Smith")
+    out = call("add_trip_note", trip="Lake", text="Bob drives, leave 7am", who="Bob")
+    assert [n["text"] for n in out["notes"]] == ["Bob drives, leave 7am", "Gate code 4512"]
+    assert out["notes"][1]["by"] == "Alice Smith" and "updated_at" not in out["notes"][1]
+
+    # Refer to a note by a piece of its text; pinning moves it to the top
+    out = call("update_trip_note", trip="Lake", note="gate code", pinned=True, text="Gate code 4512#", who="Bob")
+    top = out["notes"][0]
+    assert (top["text"], top["pinned"], top["updated_by"]) == ("Gate code 4512#", True, "Bob")
+    assert call("get_trip_notes", trip="Lake") == out
+
+    trip = call("get_trip", trip="Lake")
+    assert [n["text"] for n in trip["notes"]] == ["Gate code 4512#", "Bob drives, leave 7am"]
+    [listed] = call("list_trips")
+    assert listed["note_count"] == 2 and "notes" not in listed
+
+    with pytest.raises(ToolError, match="2 notes"):
+        call("remove_trip_note", trip="Lake", note="e")
+    with pytest.raises(ToolError, match="No note"):
+        call("remove_trip_note", trip="Lake", note="tent")
+    with pytest.raises(ToolError, match="empty"):
+        call("update_trip_note", trip="Lake", note="Bob drives", text="  ")
+
+    out = call("remove_trip_note", trip="Lake", note=top["id"])
+    assert [n["text"] for n in out["notes"]] == ["Bob drives, leave 7am"]
+
+
+def test_trip_notes_in_markdown_resource(seeded):
+    from app.mcp_server import trip_resource
+
+    call("add_trip_note", trip="Lake", text="Campsite 12\nCheck-in 3pm", who="Bob", pinned=True)
+    md = trip_resource(seeded["id"])
+    assert "## Notes\n- 📌 Bob: Campsite 12\n  Check-in 3pm" in md
+
+
+def test_search_library_marks_and_skips_supplies_in_trip(seeded):
+    call("create_supply", name="Lantern")
+    call("add_items", trip="Lake", items=[{"name": "Stove", "category": "Cooking"}])
+    marked = {s["name"]: s.get("in_trip", False) for s in call("search_library", kind="supplies", trip="Lake")}
+    assert marked == {"Lantern": False, "Stove": True}
+    assert [s["name"] for s in call("search_library", kind="supplies", trip="Lake", exclude_in_trip=True)] == ["Lantern"]
+    # without a trip nothing is marked
+    assert all("in_trip" not in s for s in call("search_library", kind="supplies"))
+    with pytest.raises(ToolError, match="needs a trip"):
+        call("search_library", kind="supplies", exclude_in_trip=True)
+
+
 def test_personal_library_supplies(seeded):
     made = call("create_supply", name="Retainer", default_category="Toiletries", personal_to="Bob")
     assert made["personal_to"] == "Bob"
@@ -297,3 +379,13 @@ def test_forgotten_personal_supply_reminders_follow_viewer(seeded):
     assert call("trip_gaps", trip="Beach", viewer="Bob")["forgotten_before"] == ["Night guard"]
     assert call("trip_gaps", trip="Beach", viewer="Alice Smith")["forgotten_before"] == []
     assert call("get_forgotten", trip="Beach", viewer="Alice Smith")["reminders"] == []
+
+
+def test_search_library_in_trip_follows_viewer(seeded):
+    call("create_supply", name="Retainer", personal_to="Bob")
+    call("create_supply", name="Lantern")
+    call("add_items", trip="Lake", items=[{"name": "Retainer", "owner": "Bob"}])
+    for_bob = call("search_library", kind="supplies", trip="Lake", exclude_in_trip=True, viewer="Bob")
+    assert [s["name"] for s in for_bob] == ["Lantern"]
+    for_alice = call("search_library", kind="supplies", trip="Lake", viewer="Alice Smith")
+    assert [(s["name"], s.get("in_trip", False)) for s in for_alice] == [("Lantern", False)]

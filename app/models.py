@@ -6,7 +6,7 @@ Two layers:
   (member/category id lists, TripItems and TripMeals).
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -159,6 +159,25 @@ class Forgotten(BaseModel):
     at: date = Field(default_factory=date.today)
 
 
+NOTE_MAX = 10_000
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+class TripNote(BaseModel):
+    """A free-form note on a trip (gate codes, directions, reminders). Pinned notes show first."""
+
+    id: str = Field(default_factory=new_id)
+    text: str = Field(max_length=NOTE_MAX)
+    pinned: bool = False
+    by: str | None = None  # who wrote it
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime | None = None  # last text edit; None = never edited
+    updated_by: str | None = None  # who last edited it, when not the author
+
+
 class TripIngredient(MealIngredient):
     """An ingredient on a trip meal: a plain checklist entry, checked once it's taken care of."""
 
@@ -178,6 +197,26 @@ class TripMeal(Entity):
     ingredients: list[TripIngredient] = Field(default_factory=list)
 
 
+class Removal(BaseModel):
+    """Items, category cards or meals taken off a trip in one go, kept so it can be undone.
+
+    `category_order` / `item_order` are the trip's order just before the removal, used to
+    put things back where they were.
+    """
+
+    id: str = Field(default_factory=new_id)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    items: list[TripItem] = Field(default_factory=list)
+    category_ids: list[str] = Field(default_factory=list)
+    meals: list[TripMeal] = Field(default_factory=list)
+    category_order: list[str] = Field(default_factory=list)
+    item_order: list[str] = Field(default_factory=list)
+    meal_order: list[str] = Field(default_factory=list)
+
+
+REMOVALS_KEPT = 10  # recent removals a trip remembers for undo
+
+
 class Trip(Entity):
     description: str = ""
     start_date: date | None = None
@@ -193,6 +232,9 @@ class Trip(Entity):
     forgotten: list[Forgotten] = Field(default_factory=list)
     # Supplies forgotten on other trips that this trip chose not to be reminded about.
     skipped_reminders: list[str] = Field(default_factory=list)
+    # Recent removals, newest last, so they can be undone (see services.restore_removal).
+    removed: list[Removal] = Field(default_factory=list)
+    notes: list[TripNote] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -343,6 +385,11 @@ class PackedIn(BaseModel):
     viewer_id: str | None = None  # who is packing: other people's personal items are left alone
 
 
+class CategoryStatusIn(BaseModel):
+    status: Status
+    viewer_id: str | None = None  # other people's personal items are left alone
+
+
 class ItemIn(BaseModel):
     supply_id: str | None = None
     new_name: str | None = None
@@ -361,9 +408,38 @@ class ForgottenIn(BaseModel):
     by: str | None = None
 
 
+def _clean_note(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("A note can't be empty")
+    return value
+
+
+class NoteIn(BaseModel):
+    text: str = Field(max_length=NOTE_MAX)
+    pinned: bool = False
+    by: str | None = None
+
+    _clean = field_validator("text")(_clean_note)
+
+
+class NotePatch(BaseModel):
+    text: str | None = Field(default=None, max_length=NOTE_MAX)
+    pinned: bool | None = None
+    by: str | None = None  # who is editing
+
+    _clean = field_validator("text")(_clean_note)
+
+
 class ReminderIn(BaseModel):
     supply_id: str
     skipped: bool = True
+
+
+class ItemRemoveIn(BaseModel):
+    item_ids: list[str] = Field(min_length=1)
 
 
 class ItemMoveIn(BaseModel):

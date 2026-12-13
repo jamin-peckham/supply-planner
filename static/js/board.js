@@ -1,15 +1,17 @@
-// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner.
+// Main screen: the open trip as a grid of category cards, or (Meals tab) its meal planner,
+// or (Notes tab) its shared notes.
 // Cards and items each show two direct controls (select checkbox, remove). An item's
 // chips are the people bringing it: tap one to step it from still-to-get to has-it to
 // packed, + to claim it yourself.
 // Selected items get bulk actions (pack, owned, assign…) from the bar at the bottom;
 // everything else lives in the right-click menu or the edit modal.
-import { addToTrip, personalAdd, cloneFrom, createEntity, editEntity, removeEntity, saveAsSet, tripCall } from './actions.js';
+import { addToTrip, announceAdds, personalAdd, cloneFrom, createEntity, editEntity, removeEntity, removeItems, removeWithUndo, saveAsSet, tripCall } from './actions.js';
 import { api } from './api.js';
 import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
 import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
+import { handleNoteClick, handleNoteInput, handleNoteKey, handleNoteSubmit, notesHtml } from './notes.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, supplyByName, target, visibleItems, visibleSupplies } from './store.js';
 import { helpHtml, helpToggleHtml, toggleHelp, turnHelpPage } from './help.js';
@@ -55,6 +57,8 @@ function loadFilter() {
 const filter = loadFilter();
 const saveFilter = () => storage.set('boardFilters', filter);
 const filtering = () => filter.mine || filter.states.length > 0;
+/** A filter that actually narrows the items (Mine does nothing until I pick who I am). */
+const narrowing = () => mineFilterOn() || filter.states.length > 0;
 /** The Mine filter is on (and I know who I am). The meal planner uses it to show my meals. */
 export const mineFilterOn = () => filter.mine && !!me();
 
@@ -67,8 +71,9 @@ function matchesFilter(trip, item) {
 
 const board = () => document.getElementById('board');
 
-// Which part of the trip is showing: 'supplies' (category cards) or 'meals'.
-let view = storage.get('boardView', 'supplies') === 'meals' ? 'meals' : 'supplies';
+// Which part of the trip is showing: 'supplies' (category cards), 'meals' or 'notes'.
+const VIEWS = ['supplies', 'meals', 'notes'];
+let view = VIEWS.includes(storage.get('boardView')) ? storage.get('boardView') : 'supplies';
 const findItem = (id) => store.trip?.items.find((i) => i.id === id);
 
 // Selected item ids. Local to this browser; cleared when another trip opens.
@@ -141,8 +146,8 @@ function headerHtml(trip) {
       </div>
       <span class="small text-nowrap"><strong>${packed}</strong>/${total} packed</span>
       <span class="badge text-bg-warning-subtle border border-warning-subtle text-warning-emphasis">${needed} needed</span>
-      ${view === 'meals' ? '' : toggleButtonHtml(trip)}
-      ${filterBarHtml()}
+      ${view === 'supplies' ? toggleButtonHtml(trip) : ''}
+      ${view === 'notes' ? '' : filterBarHtml()}
     </div>
     ${helpHtml()}
   </header>`;
@@ -153,7 +158,7 @@ function viewTabsHtml(trip) {
     `<button type="button" class="nav-link${view === key ? ' active' : ''}" data-act="view" data-view="${key}" aria-pressed="${view === key}">
       <i class="bi ${icon}"></i> ${label} <span class="badge rounded-pill text-bg-secondary">${n}</span></button>`;
   return `<nav class="nav nav-underline view-tabs mt-2" aria-label="Trip sections">
-    ${tab('supplies', 'bi-backpack2', 'Supplies', visibleItems(trip).length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}
+    ${tab('supplies', 'bi-backpack2', 'Supplies', visibleItems(trip).length)}${tab('meals', 'bi-egg-fried', 'Meals', trip.meals.length)}${tab('notes', 'bi-journal-text', 'Notes', trip.notes?.length ?? 0)}
   </nav>`;
 }
 
@@ -255,37 +260,69 @@ function cardHtml(trip, categoryId) {
   const body = shown.length
     ? shown.map((i) => itemHtml(trip, i)).join('')
     : `<li class="item-empty">${all.length ? 'No items match the filter' : 'Drop supplies here'}</li>`;
-  return `<article class="card cat-card${allPacked ? ' is-packed' : ''}" data-category-id="${categoryId}">
+  const folded = isCollapsed(categoryId);
+  return `<article class="card cat-card${allPacked ? ' is-packed' : ''}${folded ? ' is-collapsed' : ''}" data-category-id="${categoryId}">
     <div class="card-header" draggable="true" data-drag-type="card" data-drag-id="${categoryId}" data-drag-name="${esc(name)}" data-drag-preview=".cat-card" title="Drag to reorder">
       ${GRIP}
       <input class="form-check-input mt-0" type="checkbox" data-act="select-cat" ${shown.length ? '' : 'disabled'}
         title="Select all" aria-label="Select all in ${esc(name)}">
       <span class="cat-name">${esc(name)}</span>
       <span class="cat-progress" title="Packed">${packed}/${all.length}</span>
+      ${folded ? `<button type="button" class="btn btn-icon" data-act="expand-cat" title="Expand" aria-label="Expand ${esc(name)}"><i class="bi bi-chevron-down"></i></button>` : ''}
+      <button type="button" class="btn btn-icon" data-act="cat-menu" title="More" aria-label="More actions for ${esc(name)}"><i class="bi bi-three-dots"></i></button>
       <button type="button" class="btn btn-icon" data-act="remove-cat" title="Remove from trip" aria-label="Remove ${esc(name)} from trip"><i class="bi bi-x-lg"></i></button>
     </div>
-    <ul class="items">${body}</ul>
-    <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
+    <ul class="items"${folded ? ' hidden' : ''}>${body}</ul>
+    <form class="quick-add"${folded ? ' hidden' : ''} data-act="quick-add" data-focus-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="${mineFilterOn() ? 'Add for me…' : 'Add supply…'}" aria-label="Add supply to ${esc(name)}${mineFilterOn() ? ', just for you' : ''}">
-      <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
+      <datalist id="supplyOptions-${categoryId}">${supplyOptions(trip, categoryId)}</datalist>
     </form>
   </article>`;
 }
 
-/** Autocomplete for a card's quick-add: library supplies whose default category is this one. */
-function supplyOptions(categoryId) {
+/**
+ * Autocomplete for a card's quick-add: library supplies whose default category is this
+ * one, minus those already in the trip (the same ones the sidebar greys out). Typing an
+ * in-trip supply's full name still works and raises its count.
+ */
+function supplyOptions(trip, categoryId) {
+  const inTrip = new Set(visibleItems(trip).map((i) => i.supply_id));
   return visibleSupplies()
-    .filter((s) => !s.archived && s.default_category_id === categoryId)
+    .filter((s) => !s.archived && s.default_category_id === categoryId && !inTrip.has(s.id))
     .map((s) => `<option value="${esc(s.display_name)}"></option>`)
     .join('');
 }
 
+/**
+ * Cards to draw. While a filter narrows the items, a card with nothing left to show is
+ * hidden; with no filter, empty cards stay so people can drop supplies in. Reordering
+ * shows every card so the order makes sense.
+ */
+function shownCategories(trip) {
+  if (!narrowing() || reordering) return trip.category_ids;
+  const ids = new Set(visibleItems(trip).filter((i) => matchesFilter(trip, i)).map((i) => i.category_id));
+  return trip.category_ids.filter((c) => ids.has(c));
+}
+
+function hiddenNoteHtml(hidden) {
+  if (!hidden) return '';
+  const what = hidden === 1 ? '1 category has' : `${hidden} categories have`;
+  return `<div class="filter-hidden-note small text-body-secondary">
+    <i class="bi bi-funnel"></i> ${what} nothing matching the filter.
+    <button type="button" class="btn btn-sm btn-link p-0 align-baseline" data-act="filter-clear">Show everything</button>
+  </div>`;
+}
+
 function tripHtml(trip) {
-  const cards = trip.category_ids.map((c) => cardHtml(trip, c)).join('');
+  const shownCats = shownCategories(trip);
+  const cards = shownCats.map((c) => cardHtml(trip, c)).join('');
   const body =
     view === 'meals'
       ? mealsHtml(trip)
-      : `${forgotHtml(trip)}
+      : view === 'notes'
+        ? notesHtml(trip)
+        : `${forgotHtml(trip)}
+    ${hiddenNoteHtml(trip.category_ids.length - shownCats.length)}
     <div class="board-grid">${cards}
       <div class="add-card" data-act="add-category" role="button" tabindex="0">
         <i class="bi bi-plus-lg"></i><span>Add category</span>
@@ -431,7 +468,7 @@ async function bulkPersonal() {
 async function bulkRemove() {
   const ids = [...selected];
   if (!(await confirmDialog(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from this trip?`))) return;
-  await bulkApply(ids, (path) => api.del(path));
+  await removeItems(ids);
   clearSelection();
 }
 
@@ -497,10 +534,10 @@ function cardDropZone(card) {
 
 export function renderBoard() {
   const root = board();
-  // Keep focus and text in a quick-add box across background re-renders.
+  // Keep focus and text in a quick-add box or note across background re-renders.
   const active = document.activeElement;
-  const focusKey = root.contains(active) && active.matches('input') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
-  const keep = focusKey ? { key: focusKey, value: active.value, pos: active.selectionStart } : null;
+  const focusKey = root.contains(active) && active.matches('input, textarea') ? active.closest('[data-focus-key]')?.dataset.focusKey : null;
+  const keep = focusKey ? { key: focusKey, value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
 
   const trip = store.trip;
   const scrollTop = root.scrollTop;
@@ -531,11 +568,11 @@ export function renderBoard() {
   syncSelection();
 
   if (keep) {
-    const input = root.querySelector(`[data-focus-key="${keep.key}"] input`);
+    const input = root.querySelector(`[data-focus-key="${keep.key}"] :is(input, textarea)`);
     if (input) {
       input.value = keep.value;
       input.focus({ preventScroll: true });
-      input.setSelectionRange(keep.pos, keep.pos);
+      input.setSelectionRange(keep.start, keep.end);
     }
   }
 }
@@ -555,7 +592,8 @@ async function removeCategory(categoryId) {
   const count = store.trip.items.filter((i) => i.category_id === categoryId).length;
   const name = store.name('categories', categoryId);
   if (count && !(await confirmDialog(`Remove “${name}” and its ${count} item${count === 1 ? '' : 's'} from this trip?`))) return;
-  await tripCall('del', `/categories/${categoryId}`);
+  const message = `Removed the ${name} card${count ? ` and ${count} item${count === 1 ? '' : 's'}` : ''}.`;
+  await removeWithUndo('del', `/categories/${categoryId}`, undefined, message, (r) => r.category_ids.includes(categoryId));
 }
 
 async function removeMember(userId) {
@@ -563,6 +601,7 @@ async function removeMember(userId) {
   const name = store.name('users', userId);
   if (owned && !(await confirmDialog(`Remove ${name} from this trip? Their claims on ${owned} item${owned === 1 ? '' : 's'} are dropped.`))) return;
   await tripCall('del', `/members/${userId}`);
+  toast(`Removed ${name} from the trip.`, 'secondary');
 }
 
 /** Supplies on this card whose library default category is some other category. */
@@ -601,9 +640,11 @@ async function quickAdd(form) {
   const match = supplyByName(name);
   input.value = '';
   const body = match ? { supply_id: match.id, category_id: categoryId } : { new_name: name, category_id: categoryId };
+  const before = store.trip;
   await tripCall('post', '/items', { ...body, ...personalAdd() });
   // A new name also created a library supply; refresh so the sidebar shows it.
   if (!match) await store.loadAll();
+  announceAdds(before, store.trip);
   board().querySelector(`.cat-card[data-category-id="${categoryId}"] .quick-add input`)?.focus();
 }
 
@@ -619,8 +660,10 @@ async function addCategoryPrompt() {
     ],
     onSubmit: async (v) => {
       const body = v.category_id ? { category_id: v.category_id } : { new_name: v.new_name };
+      const before = store.trip;
       await tripCall('post', '/categories', body);
       if (!v.category_id) await store.loadAll();
+      announceAdds(before, store.trip);
       return true;
     },
   });
@@ -744,7 +787,7 @@ function itemMenu(e, item) {
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
     forgotItemAction(item),
     'divider',
-    { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => tripCall('del', `/items/${item.id}`) },
+    { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => removeItems([item.id]) },
   ]);
 }
 
@@ -756,10 +799,34 @@ function forgotItemAction(item) {
     : { label: 'I forgot this', icon: 'bi-patch-question', action: () => logForgotten({ supply_id: item.supply_id }) };
 }
 
+// Collapsed cards show only their header. Remembered per trip in this browser.
+const collapsed = new Set(storage.get('collapsedCards', []));
+const collapseKey = (categoryId) => `${store.trip?.id}:${categoryId}`;
+const isCollapsed = (categoryId) => collapsed.has(collapseKey(categoryId));
+
+function setCollapsed(categoryId, on) {
+  const key = collapseKey(categoryId);
+  on ? collapsed.add(key) : collapsed.delete(key);
+  storage.set('collapsedCards', [...collapsed]);
+  renderBoard();
+  board().querySelector(`.cat-card[data-category-id="${categoryId}"] [data-act="${on ? 'expand-cat' : 'cat-menu'}"]`)?.focus();
+}
+
+/** Mark everything claimed on a card as had (or, if it all is, back to still to get). */
+function setCategoryHave(categoryId, have) {
+  return tripCall('put', `/categories/${categoryId}/status`, { status: have ? 'owned' : 'needed', viewer_id: me() });
+}
+
 function cardMenu(e, categoryId) {
   const { claims, allPacked } = cardClaims(categoryId);
+  const toGet = claims.some((c) => c.status === 'needed');
+  const folded = isCollapsed(categoryId);
   showContextMenu(e, [
     { label: allPacked ? 'Unpack all' : 'Pack all', icon: 'bi-check2-square', disabled: !claims.length, action: () => setCategoryPacked(categoryId) },
+    toGet || !claims.length
+      ? { label: 'Mark all as have', icon: 'bi-bag-check', disabled: !claims.length, action: () => setCategoryHave(categoryId, true) }
+      : { label: 'Mark all as to get', icon: 'bi-bag', action: () => setCategoryHave(categoryId, false) },
+    { label: folded ? 'Expand card' : 'Collapse card', icon: folded ? 'bi-arrows-expand' : 'bi-arrows-collapse', action: () => setCollapsed(categoryId, !folded) },
     { label: 'Rename / edit category…', icon: 'bi-pencil', action: () => editEntity('category', categoryId) },
     { label: 'Update library defaults', icon: 'bi-bookmark-check', disabled: !staleDefaults(categoryId).length, action: () => setDefaultsFromCard(categoryId) },
     'divider',
@@ -790,6 +857,7 @@ export function initBoard() {
     const itemEl = el.closest('.item');
     const cardEl = el.closest('.cat-card');
     if (handleMealClick(act, el)) return;
+    if (handleNoteClick(act, el)) return;
     switch (act) {
       case 'view':
         view = el.dataset.view;
@@ -843,7 +911,7 @@ export function initBoard() {
         return openEditor(item);
       }
       case 'remove-item':
-        return tripCall('del', `/items/${itemEl.dataset.dragId}`);
+        return removeItems([itemEl.dataset.dragId]);
       case 'bulk-pack':
         return bulkClaims({ packed: true });
       case 'bulk-unpack':
@@ -864,13 +932,19 @@ export function initBoard() {
         return clearSelection();
       case 'remove-cat':
         return removeCategory(cardEl.dataset.categoryId);
+      case 'cat-menu':
+        return cardMenu(el, cardEl.dataset.categoryId);
+      case 'expand-cat':
+        return setCollapsed(cardEl.dataset.categoryId, false);
       case 'add-category':
         return addCategoryPrompt();
       case 'end-reorder':
         return setReordering(false);
     }
   });
+  root.addEventListener('input', (e) => handleNoteInput(e.target));
   root.addEventListener('keydown', (e) => {
+    if (handleNoteKey(e)) return;
     if (e.key === 'Enter' && e.target.matches('.add-card')) {
       if (e.target.dataset.act === 'add-day') handleMealClick('add-day', e.target);
       else addCategoryPrompt();
@@ -893,6 +967,10 @@ export function initBoard() {
     if (e.target.closest('.forgot-add')) {
       e.preventDefault();
       return submitForgot(e.target.closest('.forgot-add'));
+    }
+    if (e.target.closest('.note-form')) {
+      e.preventDefault();
+      return handleNoteSubmit(e.target.closest('.note-form'));
     }
     const form = e.target.closest('.quick-add');
     if (!form) return;

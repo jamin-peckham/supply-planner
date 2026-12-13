@@ -36,6 +36,8 @@ from .models import (
     ItemMoveIn,
     ItemPatch,
     MealSlot,
+    NoteIn,
+    NotePatch,
     Status,
     SupplyIn,
     SupplyPatch,
@@ -44,6 +46,7 @@ from .models import (
     TripItem,
     TripMeal,
     TripMealIn,
+    TripNote,
     TripPatch,
 )
 from .storage import Database, Repository, get_db
@@ -60,12 +63,16 @@ it that person's own item. Refer to anything by display name or id. Typical flow
 list_trips / get_trip to orient, search_library to reuse existing supplies and standard sets,
 then add_items / update_items in bulk. trip_gaps shows what still needs attention, including
 supplies forgotten on earlier trips. log_forgotten records what someone wished they'd brought;
-get_forgotten shows the log and reminders, skip_reminders silences one. Pass viewer to get_trip /
+get_forgotten shows the log and reminders, skip_reminders silences one. Removals can be undone:
+recently_removed lists them, undo_removal puts one back. Pass viewer to get_trip /
 trip_gaps / search_library to see things as one person does (without other people's personal
 items and supplies).
 Trips also have a meal plan: meals in day slots (breakfast/lunch/dinner), each with an owner
 and an ingredient checklist (checked = taken care of). get_meals lists them and the unchecked
 ("missing") ingredients; add_meals and check_ingredients change them.
+Trip notes are free-form text everyone on the trip shares (gate codes, directions, who's
+driving): get_trip_notes reads them; add_trip_note, update_trip_note (edit text, pin) and
+remove_trip_note change them. Pinned notes come first.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -222,6 +229,21 @@ def _missing_ingredients(db: Database, trip: Trip) -> list[dict[str, Any]]:
     ]
 
 
+def _note_view(db: Database, note: TripNote) -> dict[str, Any]:
+    return {
+        "id": note.id,
+        "text": note.text,
+        **({"pinned": True} if note.pinned else {}),
+        "by": _name(db.users, note.by) if note.by else None,
+        "created_at": note.created_at.isoformat(),
+        **(
+            {"updated_at": note.updated_at.isoformat(), **({"updated_by": _name(db.users, note.updated_by)} if note.updated_by else {})}
+            if note.updated_at
+            else {}
+        ),
+    }
+
+
 def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
     categories = []
     for cid in trip.category_ids:
@@ -248,6 +270,7 @@ def _trip_view(db: Database, trip: Trip) -> dict[str, Any]:
                 else {}
             ),
         },
+        **({"notes": [_note_view(db, n) for n in svc.sorted_notes(trip)]} if trip.notes else {}),
         "categories": categories,
         **({"meals": meals} if meals else {}),
         **(
@@ -267,6 +290,14 @@ def trip_markdown(db: Database, trip: Trip) -> str:
     lines.append(f"Members: {', '.join(view['members']) or 'none'}")
     t = view["totals"]
     lines += [f"Packed {t['packed']}/{t['items']} · {t['short']} short · {t['to_buy']} to buy", ""]
+    if view.get("notes"):
+        lines.append("## Notes")
+        for n in view["notes"]:
+            head = f"- {'📌 ' if n.get('pinned') else ''}{n['by'] or 'Someone'}:"
+            body = n["text"].splitlines() or [""]
+            lines.append(f"{head} {body[0]}")
+            lines += [f"  {line}" for line in body[1:]]
+        lines.append("")
     for cat in view["categories"]:
         lines.append(f"## {cat['category']}")
         for i in cat["items"]:
@@ -306,6 +337,8 @@ def list_trips() -> list[dict[str, Any]]:
         view = _trip_view(db, trip)
         view.pop("categories")
         view.pop("meals", None)  # counted in totals; get_meals has the detail
+        if notes := view.pop("notes", None):  # get_trip_notes has the text
+            view["note_count"] = len(notes)
         out.append(view)
     return out
 
@@ -357,17 +390,26 @@ def get_meals(trip: str, only_missing: bool = False, owner: str | None = None) -
 def search_library(
     kind: Literal["users", "categories", "supplies", "standard_sets", "meals"],
     query: str = "",
+    trip: str | None = None,
+    exclude_in_trip: bool = False,
     viewer: str | None = None,
 ) -> list[dict[str, Any]]:
     """Search the reusable library. Empty query lists everything of that kind.
 
     Reuse existing supplies, standard sets and meals before inventing new ones.
+    For supplies, pass `trip` to mark those already on it (`in_trip: true`), or also set
+    `exclude_in_trip` to list only supplies the trip doesn't have yet, e.g. when
+    suggesting additions. Adding a supply that is already on a card raises its count.
     viewer: see the library as this person does (name or id): other people's personal
-    supplies are left out. Personal supplies are marked with personal_to.
+    supplies (and, with a trip, their personal items) are left out. Personal supplies are
+    marked with personal_to.
     """
     db = get_db()
     key = query.strip().casefold()
     viewer_id = _user_id(db, viewer)
+    if exclude_in_trip and not trip:
+        raise svc.Invalid("exclude_in_trip needs a trip")
+    in_trip = {i.supply_id for i in _as_seen_by(db, _trip(db, trip), viewer).items} if trip else set()
 
     def hit(name: str) -> bool:
         return key in name.casefold()
@@ -386,9 +428,13 @@ def search_library(
                 **({"per_person": True} if s.per_person else {}),
                 **({"personal_to": _name(db.users, s.personal_to)} if s.personal_to else {}),
                 **({"notes": s.notes} if s.notes else {}),
+                **({"in_trip": True} if s.id in in_trip else {}),
             }
             for s in db.supplies.all()
-            if not s.archived and hit(s.display_name) and (viewer is None or svc.visible_to(s, viewer_id))
+            if not s.archived
+            and hit(s.display_name)
+            and (viewer is None or svc.visible_to(s, viewer_id))
+            and not (exclude_in_trip and s.id in in_trip)
         ]
     if kind == "meals":
         return [
@@ -685,27 +731,108 @@ def move_category(trip: str, category: str, before: str | None = None) -> dict[s
         return _trip_view(db, svc.move_trip_category(db, t.id, cid, before_id))
 
 
-@mcp.tool(annotations=REMOVE)
+@mcp.tool(annotations=WRITE)
 @_tool_errors
-def remove_items(trip: str, items: list[str]) -> dict[str, Any]:
-    """Remove items from a trip (item ids, or supply names that appear once). The library is unchanged."""
+def update_category_items(
+    trip: str,
+    category: str,
+    status: Literal["owned", "needed"] | None = None,
+    packed: bool | None = None,
+    viewer: str | None = None,
+) -> dict[str, Any]:
+    """Change every claim on one category card at once, like the card's "..." menu.
+
+    status "owned" marks everything on the card as had (packed claims stay packed);
+    "needed" marks it all as still to get (and unpacks it). packed packs or unpacks every claim.
+    Unclaimed items are left alone. Personal items are only touched when `viewer` is their owner.
+    """
+    if status is None and packed is None:
+        raise ToolError("Give status and/or packed.")
     db = get_db()
     with db.lock:
         t = _trip(db, trip)
-        for ref in items:
-            t = svc.delete_item(db, t.id, _item(db, t, ref))
+        cid = _resolve(db.categories, category, "category").id
+        if cid not in t.category_ids:
+            raise ToolError(f"{_name(db.categories, cid)} is not on this trip.")
+        viewer_id = _user_id(db, viewer)
+        if status is not None:
+            t = svc.set_category_status(db, t.id, cid, Status(status), viewer_id)
+        if packed is not None:
+            t = svc.set_category_packed(db, t.id, cid, packed, viewer_id)
         return _trip_view(db, t)
 
 
 @mcp.tool(annotations=REMOVE)
 @_tool_errors
+def remove_items(trip: str, items: list[str]) -> dict[str, Any]:
+    """Remove items from a trip (item ids, or supply names that appear once). The library is unchanged.
+
+    The removal can be undone with undo_removal (its id is in the result as removal_id).
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        ids = list(dict.fromkeys(_item(db, t, ref) for ref in items))
+        return _removed_view(db, svc.delete_items(db, t.id, ids))
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
 def remove_category_from_trip(trip: str, category: str) -> dict[str, Any]:
-    """Remove a category card and all of its items from a trip. The library is unchanged."""
+    """Remove a category card and all of its items from a trip. The library is unchanged.
+
+    The removal can be undone with undo_removal (its id is in the result as removal_id).
+    """
     db = get_db()
     with db.lock:
         t = _trip(db, trip)
         cid = _resolve(db.categories, category, "category").id
-        return _trip_view(db, svc.remove_trip_category(db, t.id, cid))
+        return _removed_view(db, svc.remove_trip_category(db, t.id, cid))
+
+
+def _removed_view(db: Database, trip: Trip) -> dict[str, Any]:
+    """The trip after a removal, plus the id that undo_removal takes to put it back."""
+    return {**_trip_view(db, trip), **({"removal_id": trip.removed[-1].id} if trip.removed else {})}
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def recently_removed(trip: str) -> list[dict[str, Any]]:
+    """What was recently taken off a trip (items, category cards, meals), newest first.
+
+    Each entry is one removal (e.g. a card with its items, or a batch of items); pass its id
+    to undo_removal to put it all back. A trip remembers its last 10 removals.
+    """
+    db = get_db()
+    t = _trip(db, trip)
+    return [
+        {
+            "id": r.id,
+            "at": r.at.isoformat(timespec="seconds"),
+            **({"categories": [_name(db.categories, c) for c in r.category_ids]} if r.category_ids else {}),
+            **(
+                {"items": [{"name": _name(db.supplies, i.supply_id), "category": _name(db.categories, i.category_id)} for i in r.items]}
+                if r.items
+                else {}
+            ),
+            **({"meals": [m.display_name for m in r.meals]} if r.meals else {}),
+        }
+        for r in reversed(t.removed)
+    ]
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def undo_removal(trip: str, removal: str | None = None) -> dict[str, Any]:
+    """Put back items, category cards or meals that were removed from a trip, where they were.
+
+    removal: an id from recently_removed (or a remove tool's removal_id); default the latest.
+    Things whose supply, category or person has since been deleted from the library are skipped.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        return _trip_view(db, svc.restore_removal(db, t.id, removal))
 
 
 @mcp.tool(annotations=READ)
@@ -1021,6 +1148,78 @@ def check_ingredients(trip: str, meal: str, ingredients: list[str] | None = None
                     raise ToolError(f"'{m.display_name}' has no ingredient '{ref}'.")
                 t = svc.update_ingredient(db, t.id, m.id, x.id, IngredientPatch(checked=checked))
         return _meal_view(db, t, _meal(t, m.id))
+
+
+# --- Trip notes ------------------------------------------------------------------
+
+
+def _note(trip: Trip, ref: str) -> TripNote:
+    """Resolve a note by id, or by a piece of its text that only one note contains."""
+    if note := next((n for n in trip.notes if n.id == ref.strip()), None):
+        return note
+    key = ref.strip().casefold()
+    matches = [n for n in trip.notes if key and key in n.text.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ToolError(f"No note on '{trip.display_name}' has id or text '{ref}'. get_trip_notes lists them.")
+    raise ToolError(f"'{ref}' is in {len(matches)} notes on '{trip.display_name}'; use a note id from get_trip_notes.")
+
+
+def _notes_view(db: Database, trip: Trip) -> dict[str, Any]:
+    return {"trip": trip.display_name, "notes": [_note_view(db, n) for n in svc.sorted_notes(trip)]}
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def get_trip_notes(trip: str) -> dict[str, Any]:
+    """A trip's shared notes (pinned first, then newest first): text, who wrote it, when, and edits."""
+    db = get_db()
+    return _notes_view(db, _trip(db, trip))
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def add_trip_note(trip: str, text: str, who: str | None = None, pinned: bool = False) -> dict[str, Any]:
+    """Add a free-form note to a trip, e.g. "Gate code 4512" or "Bob drives; leave 7am".
+
+    who: the person writing it (name or id), shown as its author. pinned keeps it at the top.
+    Returns the trip's notes.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        t = svc.add_note(db, t.id, NoteIn(text=text, pinned=pinned, by=_user_id(db, who)))
+        return _notes_view(db, t)
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_trip_note(
+    trip: str, note: str, text: str | None = None, pinned: bool | None = None, who: str | None = None
+) -> dict[str, Any]:
+    """Change a trip note: replace its text and/or pin (pinned=true) or unpin it.
+
+    note: the note's id, or a piece of text only that note contains.
+    who: the person making the edit (name or id). To add a line, pass the full new text.
+    """
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        n = _note(t, note)
+        t = svc.update_note(db, t.id, n.id, NotePatch(text=text, pinned=pinned, by=_user_id(db, who)))
+        return _notes_view(db, t)
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def remove_trip_note(trip: str, note: str) -> dict[str, Any]:
+    """Delete a trip note (by id, or a piece of text only that note contains). Returns the remaining notes."""
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        t = svc.remove_note(db, t.id, _note(t, note).id)
+        return _notes_view(db, t)
 
 
 # --- Resource and prompt -------------------------------------------------------

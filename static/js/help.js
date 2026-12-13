@@ -19,7 +19,7 @@ const PAGES = [
         <li><span class="help-swatch">${chip('chip-packed', 'A', '<i class="bi bi-check-lg"></i>')}</span>
           <span><strong>Packed</strong><br>all packed = crossed out</span></li>
       </ol>
-      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you.</p>`,
+      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you. The filter buttons narrow by state, and hide cards with nothing left.</p>`,
   },
   {
     title: 'Just for me',
@@ -30,6 +30,21 @@ const PAGES = [
       <p class="mb-2">Library supplies can be yours too: right-click one and pick <em>Just for me</em>.
         Only you see it in the library, and adding it to a trip always makes it your own item.</p>
       <p class="help-foot">Pick yourself under “I am” first. <em>Share with the group</em> puts an item back on the shared list.</p>`,
+  },
+  {
+    title: 'Card menu',
+    html: `<p class="mb-2"><i class="bi bi-three-dots"></i> The <strong>…</strong> button on a category card (or right-click it)
+        packs everything on the card, marks it all as <em>Have</em>, renames the category or removes it.</p>
+      <p class="mb-2"><i class="bi bi-arrows-collapse"></i> <strong>Collapse</strong> a card you're done with to just its header;
+        <i class="bi bi-chevron-down"></i> opens it again.</p>
+      <p class="help-foot">Collapsed cards are remembered in this browser, for each trip.</p>`,
+  },
+  {
+    title: 'Trip notes',
+    html: `<p class="mb-2"><i class="bi bi-journal-text"></i> The <strong>Notes</strong> tab is for anything the group should know:
+        addresses, check-in times, gate codes, who's driving. Everyone on the trip sees and can edit them.</p>
+      <p class="mb-2"><i class="bi bi-pin-angle-fill"></i> <strong>Pin</strong> a note to keep it at the top. Links are clickable.</p>
+      <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
   },
 ];
 

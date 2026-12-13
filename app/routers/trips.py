@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from .. import services as svc
 from ..models import (
     CategoryMoveIn,
+    CategoryStatusIn,
     CheckedIn,
     CloneIn,
     ContributionPatch,
@@ -13,8 +14,11 @@ from ..models import (
     IngredientPatch,
     ItemIn,
     ItemMoveIn,
+    ItemRemoveIn,
     ItemPatch,
     Meal,
+    NoteIn,
+    NotePatch,
     PackedIn,
     ReminderIn,
     Supply,
@@ -93,6 +97,11 @@ def set_category_packed(trip_id: str, category_id: str, body: PackedIn) -> Trip:
     return svc.set_category_packed(get_db(), trip_id, category_id, body.packed, body.viewer_id)
 
 
+@router.put("/{trip_id}/categories/{category_id}/status")
+def set_category_status(trip_id: str, category_id: str, body: CategoryStatusIn) -> Trip:
+    return svc.set_category_status(get_db(), trip_id, category_id, body.status, body.viewer_id)
+
+
 @router.post("/{trip_id}/categories/{category_id}/adopt-defaults")
 def adopt_defaults(trip_id: str, category_id: str) -> list[Supply]:
     """Make this card the library default category for the supplies on it."""
@@ -107,6 +116,18 @@ def add_item(trip_id: str, body: ItemIn) -> Trip:
 @router.post("/{trip_id}/items/move")
 def move_items(trip_id: str, body: ItemMoveIn) -> Trip:
     return svc.move_items(get_db(), trip_id, body)
+
+
+@router.post("/{trip_id}/items/remove")
+def remove_items(trip_id: str, body: ItemRemoveIn) -> Trip:
+    """Remove several items at once; they can be put back together with one undo."""
+    return svc.delete_items(get_db(), trip_id, body.item_ids)
+
+
+@router.post("/{trip_id}/removed/{removal_id}/restore")
+def restore_removal(trip_id: str, removal_id: str) -> Trip:
+    """Undo a removal of items, a category card or a meal (see trip.removed)."""
+    return svc.restore_removal(get_db(), trip_id, removal_id)
 
 
 @router.patch("/{trip_id}/items/{item_id}")
@@ -203,3 +224,19 @@ def reminders(trip_id: str, viewer_id: str | None = None) -> list[Supply]:
 def skip_reminder(trip_id: str, body: ReminderIn) -> Trip:
     """Stop (skipped=true) or resume reminding this trip about a supply."""
     return svc.skip_reminder(get_db(), trip_id, body.supply_id, body.skipped)
+
+
+@router.post("/{trip_id}/notes")
+def add_note(trip_id: str, body: NoteIn) -> Trip:
+    """Add a free-form note to the trip (shown to everyone on it)."""
+    return svc.add_note(get_db(), trip_id, body)
+
+
+@router.patch("/{trip_id}/notes/{note_id}")
+def update_note(trip_id: str, note_id: str, body: NotePatch) -> Trip:
+    return svc.update_note(get_db(), trip_id, note_id, body)
+
+
+@router.delete("/{trip_id}/notes/{note_id}")
+def remove_note(trip_id: str, note_id: str) -> Trip:
+    return svc.remove_note(get_db(), trip_id, note_id)

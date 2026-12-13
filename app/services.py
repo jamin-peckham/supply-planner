@@ -27,6 +27,10 @@ from .models import (
     Meal,
     MealIn,
     MealIngredient,
+    REMOVALS_KEPT,
+    Removal,
+    NoteIn,
+    NotePatch,
     SetSupply,
     StandardSet,
     StandardSetIn,
@@ -40,8 +44,10 @@ from .models import (
     TripMeal,
     TripMealIn,
     TripMealPatch,
+    TripNote,
     User,
     new_id,
+    utc_now,
 )
 from .storage import Database, Repository
 
@@ -96,6 +102,7 @@ def delete_user(db: Database, user_id: str) -> None:
                 or any(i.contribution(user_id) or i.personal_to == user_id for i in trip.items)
                 or any(f.by == user_id for f in trip.forgotten)
                 or any(m.owner_id == user_id for m in trip.meals)
+                or any(user_id in (n.by, n.updated_by) for n in trip.notes)
             ):
                 _mutate_trip(db, trip.id, lambda t: _drop_user_from_trip(t, user_id))
         for supply in db.supplies.all():
@@ -115,6 +122,11 @@ def _drop_user_from_trip(trip: Trip, user_id: str) -> None:
     for meal in trip.meals:
         if meal.owner_id == user_id:
             meal.owner_id = None
+    for note in trip.notes:  # the note stays; it just loses its byline
+        if note.by == user_id:
+            note.by = None
+        if note.updated_by == user_id:
+            note.updated_by = None
 
 
 # --- Categories --------------------------------------------------------------
@@ -514,13 +526,8 @@ def add_trip_category(db: Database, trip_id: str, category_id: str | None, new_n
 
 
 def remove_trip_category(db: Database, trip_id: str, category_id: str) -> Trip:
-    """Take a category card off the trip, along with its items."""
-
-    def apply(trip: Trip) -> None:
-        trip.category_ids = [c for c in trip.category_ids if c != category_id]
-        trip.items = [i for i in trip.items if i.category_id != category_id]
-
-    return _mutate_trip(db, trip_id, apply)
+    """Take a category card off the trip, along with its items (undo: restore_removal)."""
+    return _mutate_trip(db, trip_id, lambda t: _take_off(t, category_ids={category_id}))
 
 
 def move_trip_category(db: Database, trip_id: str, category_id: str, before_id: str | None) -> Trip:
@@ -551,6 +558,22 @@ def set_category_packed(db: Database, trip_id: str, category_id: str, packed: bo
             if item.category_id == category_id and item.personal_to in (None, viewer_id):
                 for c in item.contributions:
                     _set_contribution(c, packed=packed)
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def set_category_status(db: Database, trip_id: str, category_id: str, status: Status, viewer_id: str | None = None) -> Trip:
+    """Mark every claim on a card as had (owned) or still to get (needed).
+
+    Marking as had leaves packed claims packed; marking as still to get unpacks them.
+    Personal items are only touched for their owner, when `viewer_id` is them.
+    """
+
+    def apply(trip: Trip) -> None:
+        for item in trip.items:
+            if item.category_id == category_id and item.personal_to in (None, viewer_id):
+                for c in item.contributions:
+                    _set_contribution(c, status=status)
 
     return _mutate_trip(db, trip_id, apply)
 
@@ -801,11 +824,112 @@ def move_items(db: Database, trip_id: str, body: ItemMoveIn) -> Trip:
 
 
 def delete_item(db: Database, trip_id: str, item_id: str) -> Trip:
+    return delete_items(db, trip_id, [item_id])
+
+
+def delete_items(db: Database, trip_id: str, item_ids: list[str]) -> Trip:
+    """Take items off the trip in one go, remembered as one removal (undo: restore_removal)."""
+
     def apply(trip: Trip) -> None:
-        _find_item(trip, item_id)
-        trip.items = [i for i in trip.items if i.id != item_id]
+        for item_id in item_ids:
+            _find_item(trip, item_id)
+        _take_off(trip, item_ids=set(item_ids))
 
     return _mutate_trip(db, trip_id, apply)
+
+
+# --- Undoing removals ------------------------------------------------------------
+
+
+def _take_off(
+    trip: Trip,
+    item_ids: set[str] = frozenset(),
+    category_ids: set[str] = frozenset(),
+    meal_ids: set[str] = frozenset(),
+) -> Removal | None:
+    """Remove items, category cards (with their items) and meals, and remember them for undo."""
+    items = [i for i in trip.items if i.id in item_ids or i.category_id in category_ids]
+    cards = [c for c in trip.category_ids if c in category_ids]
+    meals = [m for m in trip.meals if m.id in meal_ids]
+    if not (items or cards or meals):
+        return None
+    removal = Removal(
+        items=[i.model_copy(deep=True) for i in items],
+        category_ids=cards,
+        meals=[m.model_copy(deep=True) for m in meals],
+        category_order=list(trip.category_ids),
+        item_order=[i.id for i in trip.items],
+        meal_order=[m.id for m in trip.meals],
+    )
+    gone = {i.id for i in items}
+    trip.items = [i for i in trip.items if i.id not in gone]
+    trip.category_ids = [c for c in trip.category_ids if c not in category_ids]
+    trip.meals = [m for m in trip.meals if m.id not in meal_ids]
+    trip.removed = (trip.removed + [removal])[-REMOVALS_KEPT:]
+    return removal
+
+
+def _insert_in_order[T](seq: list[T], obj: T, key: Callable[[T], str], order: list[str], same: Callable[[T], bool] = lambda _: True) -> None:
+    """Put obj back where `order` had it: in front of the next thing that is still there
+    (among those that are `same`), else after the last of those, else at the end."""
+    k = key(obj)
+    following = order[order.index(k) + 1 :] if k in order else []
+    kin = {key(x): n for n, x in enumerate(seq) if same(x)}
+    everything = {key(x): n for n, x in enumerate(seq)}
+    for positions in (kin, everything):
+        for nxt in following:
+            if nxt in positions:
+                seq.insert(positions[nxt], obj)
+                return
+        if positions is kin and kin:
+            seq.insert(max(kin.values()) + 1, obj)
+            return
+    seq.append(obj)
+
+
+def restore_removal(db: Database, trip_id: str, removal_id: str | None = None) -> Trip:
+    """Put back what a removal took off the trip (the latest one by default), where it was.
+
+    Anything that has since come back, or whose supply, category or person was deleted
+    from the library, is skipped (or for a category, moved to Uncategorized).
+    """
+    with db.lock:
+
+        def apply(trip: Trip) -> None:
+            removal = next((r for r in trip.removed if r.id == removal_id), None) if removal_id else (trip.removed or [None])[-1]
+            if removal is None:
+                raise NotFound("Nothing to undo" if not removal_id else f"Removal not found (or already undone): {removal_id}")
+            trip.removed = [r for r in trip.removed if r.id != removal.id]
+            for cid in removal.category_ids:
+                if cid in db.categories and cid not in trip.category_ids:
+                    _insert_in_order(trip.category_ids, cid, lambda c: c, removal.category_order)
+            have = {i.id for i in trip.items}
+            for old in removal.items:
+                if old.id in have or old.supply_id not in db.supplies:
+                    continue
+                if old.personal_to and old.personal_to not in db.users:
+                    continue
+                item = old.model_copy(deep=True)
+                if item.category_id not in db.categories:
+                    item.category_id = UNCATEGORIZED_ID
+                item.contributions = [c for c in item.contributions if c.owner_id in db.users]
+                for c in item.contributions:
+                    _ensure_member(trip, c.owner_id)
+                if item.category_id not in trip.category_ids:
+                    _insert_in_order(trip.category_ids, item.category_id, lambda c: c, removal.category_order)
+                _insert_in_order(trip.items, item, lambda i: i.id, removal.item_order, lambda i: i.category_id == item.category_id)
+            have_meals = {m.id for m in trip.meals}
+            for old in removal.meals:
+                if old.id in have_meals:
+                    continue
+                meal = old.model_copy(deep=True)
+                if meal.owner_id and meal.owner_id not in db.users:
+                    meal.owner_id = None
+                if meal.owner_id:
+                    _ensure_member(trip, meal.owner_id)
+                _insert_in_order(trip.meals, meal, lambda m: m.id, removal.meal_order)
+
+        return _mutate_trip(db, trip_id, apply)
 
 
 def apply_standard_set(db: Database, trip_id: str, set_id: str) -> Trip:
@@ -949,11 +1073,11 @@ def update_trip_meal(db: Database, trip_id: str, trip_meal_id: str, patch: TripM
 
 
 def remove_trip_meal(db: Database, trip_id: str, trip_meal_id: str) -> Trip:
-    """Take a meal off the trip. The library meal is unchanged."""
+    """Take a meal off the trip (undo: restore_removal). The library meal is unchanged."""
 
     def apply(trip: Trip) -> None:
         _find_meal(trip, trip_meal_id)
-        trip.meals = [m for m in trip.meals if m.id != trip_meal_id]
+        _take_off(trip, meal_ids={trip_meal_id})
 
     return _mutate_trip(db, trip_id, apply)
 
@@ -1114,3 +1238,56 @@ def skip_reminder(db: Database, trip_id: str, supply_id: str, skipped: bool = Tr
             trip.skipped_reminders = [*rest, supply_id] if skipped else rest
 
         return _mutate_trip(db, trip_id, apply)
+
+
+# --- Trip notes ----------------------------------------------------------------
+
+
+def _find_note(trip: Trip, note_id: str) -> TripNote:
+    note = next((n for n in trip.notes if n.id == note_id), None)
+    if note is None:
+        raise NotFound(f"Note not found: {note_id}")
+    return note
+
+
+def add_note(db: Database, trip_id: str, body: NoteIn) -> Trip:
+    """Add a note to the top of the trip's notes."""
+    with db.lock:
+        if body.by:
+            _require(db.users, body.by, "User")
+
+        def apply(trip: Trip) -> None:
+            trip.notes.insert(0, TripNote(text=body.text, pinned=body.pinned, by=body.by))
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def update_note(db: Database, trip_id: str, note_id: str, patch: NotePatch) -> Trip:
+    """Edit a note's text and/or pin it. Saving the same text again changes nothing."""
+    with db.lock:
+        if patch.by:
+            _require(db.users, patch.by, "User")
+
+        def apply(trip: Trip) -> None:
+            note = _find_note(trip, note_id)
+            if patch.pinned is not None:
+                note.pinned = patch.pinned
+            if patch.text is not None and patch.text != note.text:
+                note.text = patch.text
+                note.updated_at = utc_now()
+                note.updated_by = patch.by if patch.by != note.by else None
+
+        return _mutate_trip(db, trip_id, apply)
+
+
+def remove_note(db: Database, trip_id: str, note_id: str) -> Trip:
+    def apply(trip: Trip) -> None:
+        _find_note(trip, note_id)
+        trip.notes = [n for n in trip.notes if n.id != note_id]
+
+    return _mutate_trip(db, trip_id, apply)
+
+
+def sorted_notes(trip: Trip) -> list[TripNote]:
+    """Pinned notes first, then the rest; newest first within each group (as the app shows them)."""
+    return sorted(trip.notes, key=lambda n: not n.pinned)  # stable: notes are stored newest first
