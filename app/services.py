@@ -530,6 +530,22 @@ def set_category_packed(db: Database, trip_id: str, category_id: str, packed: bo
     return _mutate_trip(db, trip_id, apply)
 
 
+def set_category_status(db: Database, trip_id: str, category_id: str, status: Status, viewer_id: str | None = None) -> Trip:
+    """Mark every claim on a card as had (owned) or still to get (needed).
+
+    Marking as had leaves packed claims packed; marking as still to get unpacks them.
+    Personal items are only touched for their owner, when `viewer_id` is them.
+    """
+
+    def apply(trip: Trip) -> None:
+        for item in trip.items:
+            if item.category_id == category_id and item.personal_to in (None, viewer_id):
+                for c in item.contributions:
+                    _set_contribution(c, status=status)
+
+    return _mutate_trip(db, trip_id, apply)
+
+
 # --- Contributions -------------------------------------------------------------
 
 

@@ -137,6 +137,23 @@ def test_move_item_and_pack(client, make):
     assert trip["items"][0]["contributions"] == [{"owner_id": u["id"], "count": 1, "status": "needed", "packed": False}]
 
 
+def test_mark_category_had_and_to_get(client, make):
+    cat = make.category()
+    t = make.trip()
+    base = f"/api/trips/{t['id']}"
+    u = make.user()
+    client.post(f"{base}/items", json={"new_name": "Stove", "category_id": cat["id"], "owner_id": u["id"]})
+    trip = client.post(f"{base}/items", json={"new_name": "Tent", "category_id": cat["id"], "owner_id": u["id"]}).json()
+    tent = trip["items"][1]["id"]
+    client.patch(f"{base}/items/{tent}", json={"packed": True})
+    trip = client.put(f"{base}/categories/{cat['id']}/status", json={"status": "owned"}).json()
+    claims = [i["contributions"][0] for i in trip["items"]]
+    assert [(c["status"], c["packed"]) for c in claims] == [("owned", False), ("owned", True)]
+    trip = client.put(f"{base}/categories/{cat['id']}/status", json={"status": "needed"}).json()
+    claims = [i["contributions"][0] for i in trip["items"]]
+    assert [(c["status"], c["packed"]) for c in claims] == [("needed", False), ("needed", False)]
+
+
 def test_remove_category_removes_its_items(client, make):
     cat = make.category()
     s = make.supply("Stove", cat["id"])

@@ -258,17 +258,20 @@ function cardHtml(trip, categoryId) {
   const body = shown.length
     ? shown.map((i) => itemHtml(trip, i)).join('')
     : `<li class="item-empty">${all.length ? 'No items match the filter' : 'Drop supplies here'}</li>`;
-  return `<article class="card cat-card${allPacked ? ' is-packed' : ''}" data-category-id="${categoryId}">
+  const folded = isCollapsed(categoryId);
+  return `<article class="card cat-card${allPacked ? ' is-packed' : ''}${folded ? ' is-collapsed' : ''}" data-category-id="${categoryId}">
     <div class="card-header" draggable="true" data-drag-type="card" data-drag-id="${categoryId}" data-drag-name="${esc(name)}" data-drag-preview=".cat-card" title="Drag to reorder">
       ${GRIP}
       <input class="form-check-input mt-0" type="checkbox" data-act="select-cat" ${shown.length ? '' : 'disabled'}
         title="Select all" aria-label="Select all in ${esc(name)}">
       <span class="cat-name">${esc(name)}</span>
       <span class="cat-progress" title="Packed">${packed}/${all.length}</span>
+      ${folded ? `<button type="button" class="btn btn-icon" data-act="expand-cat" title="Expand" aria-label="Expand ${esc(name)}"><i class="bi bi-chevron-down"></i></button>` : ''}
+      <button type="button" class="btn btn-icon" data-act="cat-menu" title="More" aria-label="More actions for ${esc(name)}"><i class="bi bi-three-dots"></i></button>
       <button type="button" class="btn btn-icon" data-act="remove-cat" title="Remove from trip" aria-label="Remove ${esc(name)} from trip"><i class="bi bi-x-lg"></i></button>
     </div>
-    <ul class="items">${body}</ul>
-    <form class="quick-add" data-act="quick-add" data-focus-key="cat-${categoryId}">
+    <ul class="items"${folded ? ' hidden' : ''}>${body}</ul>
+    <form class="quick-add"${folded ? ' hidden' : ''} data-act="quick-add" data-focus-key="cat-${categoryId}">
       <input class="form-control form-control-sm" list="supplyOptions-${categoryId}" placeholder="${mineFilterOn() ? 'Add for me…' : 'Add supply…'}" aria-label="Add supply to ${esc(name)}${mineFilterOn() ? ', just for you' : ''}">
       <datalist id="supplyOptions-${categoryId}">${supplyOptions(categoryId)}</datalist>
     </form>
@@ -761,10 +764,34 @@ function forgotItemAction(item) {
     : { label: 'I forgot this', icon: 'bi-patch-question', action: () => logForgotten({ supply_id: item.supply_id }) };
 }
 
+// Collapsed cards show only their header. Remembered per trip in this browser.
+const collapsed = new Set(storage.get('collapsedCards', []));
+const collapseKey = (categoryId) => `${store.trip?.id}:${categoryId}`;
+const isCollapsed = (categoryId) => collapsed.has(collapseKey(categoryId));
+
+function setCollapsed(categoryId, on) {
+  const key = collapseKey(categoryId);
+  on ? collapsed.add(key) : collapsed.delete(key);
+  storage.set('collapsedCards', [...collapsed]);
+  renderBoard();
+  board().querySelector(`.cat-card[data-category-id="${categoryId}"] [data-act="${on ? 'expand-cat' : 'cat-menu'}"]`)?.focus();
+}
+
+/** Mark everything claimed on a card as had (or, if it all is, back to still to get). */
+function setCategoryHave(categoryId, have) {
+  return tripCall('put', `/categories/${categoryId}/status`, { status: have ? 'owned' : 'needed', viewer_id: me() });
+}
+
 function cardMenu(e, categoryId) {
   const { claims, allPacked } = cardClaims(categoryId);
+  const toGet = claims.some((c) => c.status === 'needed');
+  const folded = isCollapsed(categoryId);
   showContextMenu(e, [
     { label: allPacked ? 'Unpack all' : 'Pack all', icon: 'bi-check2-square', disabled: !claims.length, action: () => setCategoryPacked(categoryId) },
+    toGet || !claims.length
+      ? { label: 'Mark all as have', icon: 'bi-bag-check', disabled: !claims.length, action: () => setCategoryHave(categoryId, true) }
+      : { label: 'Mark all as to get', icon: 'bi-bag', action: () => setCategoryHave(categoryId, false) },
+    { label: folded ? 'Expand card' : 'Collapse card', icon: folded ? 'bi-arrows-expand' : 'bi-arrows-collapse', action: () => setCollapsed(categoryId, !folded) },
     { label: 'Rename / edit category…', icon: 'bi-pencil', action: () => editEntity('category', categoryId) },
     { label: 'Update library defaults', icon: 'bi-bookmark-check', disabled: !staleDefaults(categoryId).length, action: () => setDefaultsFromCard(categoryId) },
     'divider',
@@ -870,6 +897,10 @@ export function initBoard() {
         return clearSelection();
       case 'remove-cat':
         return removeCategory(cardEl.dataset.categoryId);
+      case 'cat-menu':
+        return cardMenu(el, cardEl.dataset.categoryId);
+      case 'expand-cat':
+        return setCollapsed(cardEl.dataset.categoryId, false);
       case 'add-category':
         return addCategoryPrompt();
       case 'end-reorder':

@@ -115,6 +115,20 @@ def test_remove_and_rename(seeded):
     assert trip["categories"] == []
 
 
+def test_update_category_items(seeded):
+    call("add_items", trip="Lake", items=[{"name": "Tent", "category": "Shelter", "owner": "Alice Smith"}, {"name": "Tarp", "category": "Shelter"}])
+    trip = call("update_category_items", trip="Lake", category="Shelter", status="owned")
+    tent, tarp = trip["categories"][0]["items"]
+    assert tent["bringing"][0]["status"] == "owned" and tarp["bringing"] == []
+    trip = call("update_category_items", trip="Lake", category="Shelter", packed=True)
+    assert trip["categories"][0]["items"][0]["bringing"][0]["packed"] is True
+    with pytest.raises(ToolError, match="Give status"):
+        call("update_category_items", trip="Lake", category="Shelter")
+    call("create_trip", name="Beach")
+    with pytest.raises(ToolError, match="not on this trip"):
+        call("update_category_items", trip="Beach", category="Shelter", status="owned")
+
+
 def test_trip_resource_markdown(seeded):
     from app.mcp_server import trip_markdown
     from app.storage import get_db
