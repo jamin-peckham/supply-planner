@@ -484,6 +484,10 @@ body {
   white-space: nowrap;
 }
 
+.cat-card.is-collapsed .card-header {
+  border-bottom: 0;
+}
+
 .cat-card.is-packed .cat-name {
   text-decoration: line-through;
   color: var(--bs-secondary-color);

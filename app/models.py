@@ -376,6 +376,11 @@ class PackedIn(BaseModel):
     viewer_id: str | None = None  # who is packing: other people's personal items are left alone
 
 
+class CategoryStatusIn(BaseModel):
+    status: Status
+    viewer_id: str | None = None  # other people's personal items are left alone
+
+
 class ItemIn(BaseModel):
     supply_id: str | None = None
     new_name: str | None = None

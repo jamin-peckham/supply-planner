@@ -718,6 +718,37 @@ def move_category(trip: str, category: str, before: str | None = None) -> dict[s
         return _trip_view(db, svc.move_trip_category(db, t.id, cid, before_id))
 
 
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def update_category_items(
+    trip: str,
+    category: str,
+    status: Literal["owned", "needed"] | None = None,
+    packed: bool | None = None,
+    viewer: str | None = None,
+) -> dict[str, Any]:
+    """Change every claim on one category card at once, like the card's "..." menu.
+
+    status "owned" marks everything on the card as had (packed claims stay packed);
+    "needed" marks it all as still to get (and unpacks it). packed packs or unpacks every claim.
+    Unclaimed items are left alone. Personal items are only touched when `viewer` is their owner.
+    """
+    if status is None and packed is None:
+        raise ToolError("Give status and/or packed.")
+    db = get_db()
+    with db.lock:
+        t = _trip(db, trip)
+        cid = _resolve(db.categories, category, "category").id
+        if cid not in t.category_ids:
+            raise ToolError(f"{_name(db.categories, cid)} is not on this trip.")
+        viewer_id = _user_id(db, viewer)
+        if status is not None:
+            t = svc.set_category_status(db, t.id, cid, Status(status), viewer_id)
+        if packed is not None:
+            t = svc.set_category_packed(db, t.id, cid, packed, viewer_id)
+        return _trip_view(db, t)
+
+
 @mcp.tool(annotations=REMOVE)
 @_tool_errors
 def remove_items(trip: str, items: list[str]) -> dict[str, Any]:
