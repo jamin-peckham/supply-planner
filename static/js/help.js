@@ -19,7 +19,15 @@ const PAGES = [
         <li><span class="help-swatch">${chip('chip-packed', 'A', '<i class="bi bi-check-lg"></i>')}</span>
           <span><strong>Packed</strong><br>all packed = crossed out</span></li>
       </ol>
-      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you. The filter buttons narrow by state, and hide cards with nothing left.</p>`,
+      <p class="help-foot">Tap a chip to move it to the next state. Blue ring = you. Filters stack: <em>Mine</em> plus <em>To get</em> = what you still need to get.
+        Cards with nothing left are hidden.</p>`,
+  },
+  {
+    title: 'Adding supplies',
+    html: `<p class="mb-2"><i class="bi bi-plus-lg"></i> Type on a card's <em>Add supply…</em> box, or drag supplies, cards and sets
+        from the library onto the board. Greyed-out library entries are already on this trip.</p>
+      <p class="mb-2">Adding something that's already on the card raises how many are needed instead of adding it twice.</p>
+      <p class="help-foot"><i class="bi bi-arrow-counterclockwise"></i> Removed something by mistake? Press <strong>Undo</strong> on the message that pops up.</p>`,
   },
   {
     title: 'Just for me',
@@ -40,11 +48,27 @@ const PAGES = [
       <p class="help-foot">Collapsed cards are remembered in this browser, for each trip.</p>`,
   },
   {
+    title: 'Meals',
+    html: `<p class="mb-2"><i class="bi bi-egg-fried"></i> The <strong>Meals</strong> tab has a card for each day, with breakfast, lunch and dinner.
+        Press <i class="bi bi-plus-lg"></i> on a slot, or drag a meal from the library onto it.</p>
+      <p class="mb-2">Tap a meal's <i class="bi bi-person-plus"></i> to pick who's making it, and check off its ingredients as you get them.
+        <em>Mine</em> shows only your meals.</p>
+      <p class="help-foot">Set the trip's dates to label the days, or use <em>Add day</em>. The meal's <strong>…</strong> menu moves or edits it.</p>`,
+  },
+  {
     title: 'Trip notes',
     html: `<p class="mb-2"><i class="bi bi-journal-text"></i> The <strong>Notes</strong> tab is for anything the group should know:
         addresses, check-in times, gate codes, who's driving. Everyone on the trip sees and can edit them.</p>
       <p class="mb-2"><i class="bi bi-pin-angle-fill"></i> <strong>Pin</strong> a note to keep it at the top. Links are clickable.</p>
       <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
+  },
+  {
+    title: 'What did I forget?',
+    html: `<p class="mb-2"><i class="bi bi-patch-question"></i> On the trip, press <strong>What did I forget?</strong> and type what you wished you'd brought.
+        Enter logs it; keep going. It opens by itself once the trip starts. Or pick <em>I forgot this</em> on an item's menu.</p>
+      <p class="mb-2"><i class="bi bi-exclamation-diamond-fill forgot-flag"></i> Next time, a <em>Forgotten before</em> strip offers each one with one tap
+        to add it (or <em>Add all</em>), and ✕ skips it for that trip.</p>
+      <p class="help-foot">Items that were forgotten before carry the <i class="bi bi-exclamation-diamond-fill forgot-flag"></i> flag on the board.</p>`,
   },
   {
     title: 'Restocking',
