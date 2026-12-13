@@ -38,6 +38,8 @@ from .models import (
     MealSlot,
     NoteIn,
     NotePatch,
+    RestockedIn,
+    RestockIn,
     Status,
     SupplyIn,
     SupplyPatch,
@@ -73,6 +75,11 @@ and an ingredient checklist (checked = taken care of). get_meals lists them and 
 Trip notes are free-form text everyone on the trip shares (gate codes, directions, who's
 driving): get_trip_notes reads them; add_trip_note, update_trip_note (edit text, pin) and
 remove_trip_note change them. Pinned notes come first.
+Replenishment: a library supply can be flagged as running low / used up (restock), and can
+have an expiry date for its current stock (expires_on). get_restock_list shows what to
+restock (optionally for one trip, judged by its last day); flag_restock flags (or unflags)
+supplies, mark_restocked clears the flag once fresh stock is in and sets the new expiry date.
+trip_gaps lists needs_restock for items on the trip.
 People watching the trip in a browser see your changes within a few seconds."""
 
 mcp = MCPServer("supply-planner", title="Trip Supply Planner", instructions=INSTRUCTIONS)
@@ -428,6 +435,7 @@ def search_library(
                 **({"per_person": True} if s.per_person else {}),
                 **({"personal_to": _name(db.users, s.personal_to)} if s.personal_to else {}),
                 **({"notes": s.notes} if s.notes else {}),
+                **_restock_fields(db, s),
                 **({"in_trip": True} if s.id in in_trip else {}),
             }
             for s in db.supplies.all()
@@ -473,6 +481,8 @@ def trip_gaps(trip: str, viewer: str | None = None) -> dict[str, Any]:
     forgotten_before: supplies someone forgot on another trip that aren't on this one yet.
     missing_ingredients: meal ingredients not checked off yet (see get_meals for the plan).
     meals_without_owner: meals nobody owns yet.
+    needs_restock: supplies on the trip flagged as running low, expired by the trip's last
+    day, or expiring soon after (see get_restock_list).
     viewer: only count that person's personal items, not other people's (as in the app).
     """
     db = get_db()
@@ -512,6 +522,10 @@ def trip_gaps(trip: str, viewer: str | None = None) -> dict[str, Any]:
         ],
         "meals_without_owner": [
             f"{m.display_name} (day {m.day + 1} {m.slot.value})" for m in _sorted_meals(t) if not m.owner_id
+        ],
+        "needs_restock": [
+            f"{sup.display_name} ({_restock_label(sup, reason)})"
+            for sup, reason in svc.restock_list(db, _user_id(db, viewer), t.id)
         ],
     }
 
@@ -977,12 +991,14 @@ def create_supply(
     per_person: bool = False,
     notes: str = "",
     personal_to: str | None = None,
+    expires_on: date | None = None,
 ) -> dict[str, Any]:
     """Add a reusable supply to the library (category created if new). Returns the existing one if the name is taken.
 
     per_person: trips need one per member (sleeping bag, headlamp) instead of default_count.
     personal_to: make it this person's own supply (name or id): only they see it in the
     library, and adding it to a trip makes it their own item there.
+    expires_on: when the current stock goes bad (YYYY-MM-DD), for replenishment.
     """
     db = get_db()
     with db.lock:
@@ -1002,13 +1018,57 @@ def create_supply(
                 per_person=per_person,
                 notes=notes,
                 personal_to=owner_id,
+                expires_on=expires_on,
             ),
         )
-        return {"id": s.id, "name": s.display_name, "default_category": _name(db.categories, cid), **_supply_owner(db, s)}
+        return {
+            "id": s.id,
+            "name": s.display_name,
+            "default_category": _name(db.categories, cid),
+            **_supply_owner(db, s),
+            **_restock_fields(db, s),
+        }
 
 
 def _supply_owner(db: Database, s: Any) -> dict[str, Any]:
     return {"personal_to": _name(db.users, s.personal_to)} if s.personal_to else {}
+
+
+def _restock_fields(db: Database, s: Any) -> dict[str, Any]:
+    """A supply's replenishment state, only the parts that are set."""
+    out: dict[str, Any] = {}
+    if s.restock:
+        out["restock"] = {
+            "flagged_on": s.restock.at.isoformat(),
+            **({"by": _name(db.users, s.restock.by)} if s.restock.by else {}),
+            **({"note": s.restock.note} if s.restock.note else {}),
+        }
+    if s.expires_on:
+        out["expires_on"] = s.expires_on.isoformat()
+    return out
+
+
+def _restock_reason(s: Any, reason: str) -> str:
+    if reason == "low":
+        return "running low"
+    if reason == "expired":
+        return "expired" if s.expires_on <= date.today() else "expires before the trip ends"
+    return "expiring soon"
+
+
+def _restock_label(s: Any, reason: str) -> str:
+    if reason == "low":
+        return "running low" + (f": {s.restock.note}" if s.restock.note else "")
+    if reason == "expired" and s.expires_on <= date.today():
+        return f"expired {s.expires_on.isoformat()}"
+    return f"expires {s.expires_on.isoformat()}" + (", before the trip ends" if reason == "expired" else "")
+
+
+def _parse_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError as e:
+        raise svc.Invalid(f"'{value}' is not a date; use YYYY-MM-DD") from e
 
 
 @mcp.tool(annotations=WRITE)
@@ -1021,11 +1081,14 @@ def update_supply(
     per_person: bool | None = None,
     notes: str | None = None,
     personal_to: str | None = None,
+    expires_on: str | None = None,
 ) -> dict[str, Any]:
     """Change a library supply's name or defaults, or who it belongs to (name or id).
 
     personal_to: make it this person's own supply, hidden from everyone else's library;
     "" shares it with everyone again. Items already on trips are left as they are.
+    expires_on: when the current stock goes bad (YYYY-MM-DD); "" clears it. To record fresh
+    stock use mark_restocked, and flag_restock for running low.
     """
     db = get_db()
     with db.lock:
@@ -1039,6 +1102,8 @@ def update_supply(
             patch["default_category_id"] = _category_id(db, default_category)
         if personal_to is not None:
             patch["personal_to"] = _user_id(db, personal_to)
+        if expires_on is not None:
+            patch["expires_on"] = _parse_date(expires_on) if expires_on.strip() else None
         s = svc.update_supply(db, s.id, SupplyPatch(**patch))
         return {
             "id": s.id,
@@ -1048,7 +1113,78 @@ def update_supply(
             **({"per_person": True} if s.per_person else {}),
             **_supply_owner(db, s),
             **({"notes": s.notes} if s.notes else {}),
+            **_restock_fields(db, s),
         }
+
+
+# --- Replenishment -------------------------------------------------------------
+
+
+@mcp.tool(annotations=READ)
+@_tool_errors
+def get_restock_list(trip: str | None = None, viewer: str | None = None, soon_days: int = svc.EXPIRING_SOON_DAYS) -> dict[str, Any]:
+    """Library supplies that need restocking.
+
+    due: flagged as running low, or past their expiry date. expiring_soon: expiry date
+    within soon_days. With trip, only supplies on that trip, judged by the trip's last day
+    (stock that expires mid-trip counts as due). viewer: see it as this person does, without
+    other people's personal supplies.
+    """
+    db = get_db()
+    trip_id = _trip(db, trip).id if trip else None
+    rows = svc.restock_list(db, _user_id(db, viewer), trip_id, soon_days)
+
+    def view(s: Any, reason: str) -> dict[str, Any]:
+        return {
+            "id": s.id,
+            "name": s.display_name,
+            "reason": _restock_reason(s, reason),
+            **_supply_owner(db, s),
+            **_restock_fields(db, s),
+        }
+
+    return {
+        "as_of": svc.restock_date(db.trips.get(trip_id) if trip_id else None).isoformat(),
+        "due": [view(s, r) for s, r in rows if r != "expiring"],
+        "expiring_soon": [view(s, r) for s, r in rows if r == "expiring"],
+    }
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def flag_restock(supplies: list[str], note: str = "", who: str | None = None, flagged: bool = True) -> dict[str, Any]:
+    """Flag library supplies (names or ids) as running low / used up, so they get restocked.
+
+    note: e.g. "half a can left". who: the person flagging it. flagged=false takes the flag
+    off without restocking (flagged by mistake); use mark_restocked when fresh stock is in.
+    """
+    db = get_db()
+    with db.lock:
+        by = _user_id(db, who)
+        done = []
+        for ref in supplies:
+            s = _resolve(db.supplies, ref, "supply")
+            s = svc.flag_restock(db, s.id, RestockIn(note=note, by=by)) if flagged else svc.unflag_restock(db, s.id)
+            done.append({"name": s.display_name, **_restock_fields(db, s)})
+        return {"updated": done}
+
+
+@mcp.tool(annotations=WRITE)
+@_tool_errors
+def mark_restocked(supplies: list[str], expires_on: str | None = None) -> dict[str, Any]:
+    """Record fresh stock for library supplies (names or ids): clears the running-low flag.
+
+    expires_on: the new stock's expiry date (YYYY-MM-DD), "" to clear it. Left out, an expiry
+    date that has passed is cleared and a future one kept.
+    """
+    db = get_db()
+    with db.lock:
+        body = RestockedIn() if expires_on is None else RestockedIn(expires_on=_parse_date(expires_on) if expires_on.strip() else None)
+        done = []
+        for ref in supplies:
+            s = svc.mark_restocked(db, _resolve(db.supplies, ref, "supply").id, body)
+            done.append({"name": s.display_name, **_restock_fields(db, s)})
+        return {"restocked": done}
 
 
 @mcp.tool(annotations=WRITE)

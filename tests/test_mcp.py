@@ -389,3 +389,47 @@ def test_search_library_in_trip_follows_viewer(seeded):
     assert [s["name"] for s in for_bob] == ["Lantern"]
     for_alice = call("search_library", kind="supplies", trip="Lake", viewer="Alice Smith")
     assert [(s["name"], s.get("in_trip", False)) for s in for_alice] == [("Lantern", False)]
+
+
+def test_restock_tools(seeded):
+    from datetime import date, timedelta
+
+    soon = (date.today() + timedelta(days=10)).isoformat()
+    call("create_supply", name="Propane")
+    call("create_supply", name="Sunscreen", expires_on=soon)
+    flagged = call("flag_restock", supplies=["propane"], note="one can left", who="Bob")
+    assert flagged["updated"][0]["restock"]["by"] == "Bob"
+    assert flagged["updated"][0]["restock"]["note"] == "one can left"
+
+    listed = call("get_restock_list")
+    assert [(x["name"], x["reason"]) for x in listed["due"]] == [("Propane", "running low")]
+    assert [(x["name"], x["expires_on"]) for x in listed["expiring_soon"]] == [("Sunscreen", soon)]
+    assert next(s for s in call("search_library", kind="supplies") if s["name"] == "Propane")["restock"]["note"] == "one can left"
+
+    # On a trip, stock expiring before the trip ends is due, and trip_gaps says so
+    end = (date.today() + timedelta(days=12)).isoformat()
+    call("update_trip", trip="Lake", end_date=end)
+    call("add_items", trip="Lake", items=[{"name": "Sunscreen"}, {"name": "Propane"}])
+    due = call("get_restock_list", trip="Lake")["due"]
+    assert {(x["name"], x["reason"]) for x in due} == {("Propane", "running low"), ("Sunscreen", "expires before the trip ends")}
+    gaps = call("trip_gaps", trip="Lake")["needs_restock"]
+    assert "Propane (running low: one can left)" in gaps and f"Sunscreen (expires {soon}, before the trip ends)" in gaps
+
+    later = (date.today() + timedelta(days=365)).isoformat()
+    done = call("mark_restocked", supplies=["Propane", "Sunscreen"], expires_on=later)
+    assert done["restocked"] == [{"name": "Propane", "expires_on": later}, {"name": "Sunscreen", "expires_on": later}]
+    assert call("get_restock_list") == {"as_of": date.today().isoformat(), "due": [], "expiring_soon": []}
+
+    call("flag_restock", supplies=["Propane"])
+    assert "restock" not in call("flag_restock", supplies=["Propane"], flagged=False)["updated"][0]
+    cleared = call("update_supply", supply="Sunscreen", expires_on="")
+    assert "expires_on" not in cleared
+    with pytest.raises(ToolError, match="not a date"):
+        call("update_supply", supply="Sunscreen", expires_on="soon")
+
+
+def test_restock_list_viewer_hides_personal(seeded):
+    call("create_supply", name="Contacts", personal_to="Alice Smith")
+    call("flag_restock", supplies=["Contacts"], who="Alice Smith")
+    assert [x["name"] for x in call("get_restock_list", viewer="Alice Smith")["due"]] == ["Contacts"]
+    assert call("get_restock_list", viewer="Bob")["due"] == []

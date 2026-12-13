@@ -11,6 +11,7 @@ import { showContextMenu } from './contextMenu.js';
 import { dropZone, makeDraggable, mark } from './dnd.js';
 import { entryFor, forgotHtml, handleForgotAction, itemFlagHtml, logForgotten, openForgot, submitForgot, toggleButtonHtml } from './forgot.js';
 import { handleMealClick, mealDropZones, mealMenu, mealsHtml, quickAddIngredient } from './meals.js';
+import { restockFlagHtml, restockMenuItems } from './restock.js';
 import { handleNoteClick, handleNoteInput, handleNoteKey, handleNoteSubmit, notesHtml } from './notes.js';
 import { confirmDialog, editItem, editTrip, formModal } from './modals.js';
 import { contributionOf, covered, isPacked, isShort, openSlots, store, supplyByName, target, visibleItems, visibleSupplies } from './store.js';
@@ -244,7 +245,7 @@ function itemHtml(trip, item) {
     <span class="item-name" title="${esc(item.notes || name)}">${
       item.personal_to ? '<i class="bi bi-lock-fill item-personal" title="Just for you: nobody else sees this" aria-label="Just for you"></i>' : ''
     }${esc(name)}</span>
-    ${itemFlagHtml(trip, item)}
+    ${itemFlagHtml(trip, item)}${restockFlagHtml(trip, item)}
     ${fraction}
     ${chipsHtml(trip, item)}
     <button type="button" class="btn btn-icon" data-act="remove-item" title="Remove from trip" aria-label="Remove ${esc(name)}"><i class="bi bi-x-lg"></i></button>
@@ -785,6 +786,7 @@ function itemMenu(e, item) {
           },
         ]),
     { label: 'Edit library supply…', icon: 'bi-backpack', action: () => editEntity('supply', item.supply_id) },
+    ...restockMenuItems(store.maps.supplies.get(item.supply_id)),
     forgotItemAction(item),
     'divider',
     { label: 'Remove from trip', icon: 'bi-trash', danger: true, action: () => removeItems([item.id]) },

@@ -46,6 +46,14 @@ const PAGES = [
       <p class="mb-2"><i class="bi bi-pin-angle-fill"></i> <strong>Pin</strong> a note to keep it at the top. Links are clickable.</p>
       <p class="help-foot">Ctrl+Enter adds or saves a note; Esc cancels an edit.</p>`,
   },
+  {
+    title: 'Restocking',
+    html: `<p class="mb-2"><i class="bi bi-arrow-repeat restock-flag"></i> Used something up? Right-click the item (or the library supply)
+        and pick <strong>Running low</strong>. It goes on the <strong>Restock</strong> list in the library.</p>
+      <p class="mb-2"><i class="bi bi-hourglass-split restock-flag restock-expiring"></i> For things that go bad, set
+        <em>Stock expires on</em> in the supply editor. It shows up 30 days ahead, and is flagged on any trip that ends after it.</p>
+      <p class="help-foot">Bought more? Press <i class="bi bi-check2-circle"></i> on the Restock list, or pick <em>Restocked…</em> on its menu.</p>`,
+  },
 ];
 
 let open = session.get('helpOpen', false) === true;

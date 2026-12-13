@@ -5,6 +5,7 @@
 import { addToTrip, createEntity, editEntity, entityMenu } from './actions.js';
 import { showContextMenu } from './contextMenu.js';
 import { makeDraggable } from './dnd.js';
+import { markRestocked, restockEntriesHtml, restockList, restockReason, restockText } from './restock.js';
 import { store, UNCATEGORIZED_ID, visibleItems, visibleSupplies } from './store.js';
 import { esc, storage } from './ui.js';
 
@@ -32,6 +33,16 @@ const SECTIONS = [
     list: (s) => s.users,
     subtitle: (u) => u.email,
     addTitle: 'Add to trip as member',
+  },
+  {
+    // Supplies flagged as running low or whose stock expires soon (see restock.js).
+    type: 'restock',
+    title: 'Restock',
+    icon: 'bi-arrow-repeat',
+    list: () => restockList(),
+    render: restockEntriesHtml,
+    noCreate: true,
+    empty: 'Nothing to restock. Right-click a supply and pick Running low, or give it an expiry date.',
   },
   {
     // Categories with their supplies nested under each supply's default category.
@@ -72,11 +83,12 @@ const SECTIONS = [
 
 const SUPPLY_ENTRY = {
   type: 'supply',
-  subtitle: (x) => (x.default_count > 1 ? `×${x.default_count}` : ''),
+  subtitle: (x) => [x.default_count > 1 && `×${x.default_count}`, restockReason(x) && restockText(x)].filter(Boolean).join(' · '),
   addTitle: 'Add to trip (default category)',
 };
 
 const expanded = storage.get('sidebarExpanded', { trip: true, category: true });
+expanded.restock ??= true; // new section: open until someone collapses it
 const collapsedCats = new Set(storage.get('sidebarCollapsedCategories', []));
 const filters = {};
 
@@ -143,13 +155,15 @@ function renderList(section) {
   const ul = document.querySelector(`[data-section="${section.type}"] .lib-list`);
   const q = (filters[section.type] || '').trim().toLowerCase();
   let html;
-  if (section.tree) {
+  if (section.render) {
+    html = section.render(q);
+  } else if (section.tree) {
     html = treeHtml(section, q);
   } else {
     const items = section.list(store).filter((o) => !q || o.display_name.toLowerCase().includes(q));
     html = items.map((o) => entryHtml(section, o)).join('');
   }
-  ul.innerHTML = html || `<li class="lib-empty">${q ? 'No matches' : 'Nothing yet — use + to create one'}</li>`;
+  ul.innerHTML = html || `<li class="lib-empty">${q ? 'No matches' : section.empty ?? 'Nothing yet — use + to create one'}</li>`;
   ul.closest('[data-section]').querySelector('.lib-count').textContent = (section.count ?? ((s) => section.list(s).length))(store);
 }
 
@@ -192,8 +206,8 @@ export function initSidebar() {
           <i class="bi bi-chevron-right lib-chevron"></i><i class="bi ${s.icon}"></i>
           <span>${s.title}</span><span class="badge rounded-pill text-bg-secondary lib-count"${s.countTitle ? ` title="${s.countTitle}"` : ''}>0</span>
         </button>
-        <button type="button" class="btn btn-icon" data-act="create" title="${s.create ? 'New…' : `New ${s.title.replace(/s$/, '').toLowerCase()}`}" aria-label="Create">
-          <i class="bi bi-plus-lg"></i></button>
+        ${s.noCreate ? '' : `<button type="button" class="btn btn-icon" data-act="create" title="${s.create ? 'New…' : `New ${s.title.replace(/s$/, '').toLowerCase()}`}" aria-label="Create">
+          <i class="bi bi-plus-lg"></i></button>`}
       </div>
       <div class="lib-body"${expanded[s.type] ? '' : ' hidden'}>
         <input type="search" class="form-control form-control-sm lib-filter" placeholder="Filter ${s.title.toLowerCase()}…" aria-label="Filter ${s.title}">
@@ -227,6 +241,9 @@ export function initSidebar() {
       else collapsedCats.add(id);
       storage.set('sidebarCollapsedCategories', [...collapsedCats]);
       renderList(section);
+    } else if (act === 'restocked') {
+      const supply = store.maps.supplies.get(actEl.closest('.lib-entry').dataset.dragId);
+      if (supply) markRestocked(supply);
     } else if (act === 'add') {
       const entry = actEl.closest('.lib-entry');
       addToTrip(entry.dataset.dragType, entry.dataset.dragId);
