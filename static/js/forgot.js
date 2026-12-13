@@ -8,8 +8,9 @@
 // this trip yet, with one tap to add each (or all), and ✕ to skip it for this trip.
 // Items that were forgotten before carry a small flag.
 import { api } from './api.js';
+import { announceAdds } from './actions.js';
 import { store, visibleItems } from './store.js';
-import { esc, initials, storage, toast } from './ui.js';
+import { esc, initials, storage } from './ui.js';
 
 const openKey = (tripId) => `forgotOpen:${tripId}`;
 const today = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
@@ -145,10 +146,12 @@ export async function submitForgot(form) {
 
 async function addReminders(ids) {
   const base = tripPath();
+  const before = store.trip;
   let trip = null;
   for (const id of ids) trip = await api.post(`${base}/items`, { supply_id: id });
-  if (trip) store.setTrip(trip);
-  if (ids.length > 1) toast(`Added ${ids.length} items.`, 'success');
+  if (!trip) return;
+  store.setTrip(trip);
+  announceAdds(before, trip);
 }
 
 /** Handle this feature's data-act clicks. Returns false for anything else. */

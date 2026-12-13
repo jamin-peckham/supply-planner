@@ -76,17 +76,11 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
     case 'category':
       updated = await api.post(`${base}/categories`, { category_id: id });
       break;
-    case 'supply': {
-      const before = new Set(trip.items.filter((i) => i.supply_id === id).map((i) => i.id));
+    case 'supply':
       updated = await api.post(`${base}/items`, { supply_id: id, category_id: categoryId ?? null, before_id: beforeId ?? null, ...personalAdd() });
-      // Adding a supply that's already on the card raises its count instead of adding a row.
-      const again = updated.items.find((i) => i.supply_id === id && before.has(i.id) && !i.per_person && i.count !== trip.items.find((o) => o.id === i.id).count);
-      if (again) toast(`${store.name('supplies', id)}: now ${again.count} needed.`, 'success');
       break;
-    }
     case 'set':
       updated = await api.post(`${base}/apply-set/${id}`);
-      toast(`Applied “${store.name('sets', id)}”.`, 'success');
       break;
     case 'meal': {
       const where = slot ? { day, slot } : await modals.pickMealSlot(trip, store.name('meals', id));
@@ -99,6 +93,73 @@ export async function addToTrip(type, id, { categoryId, beforeId, day, slot } = 
       return;
   }
   store.setTrip(updated);
+  if (type !== 'meal') announceAdds(trip, updated, { set: type === 'set' ? store.name('sets', id) : null });
+}
+
+// --- Toasts for trip changes ---------------------------------------------------------
+
+const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+
+/**
+ * One toast saying what an add changed on the trip: new items, raised counts, new
+ * cards, new members. Bulk adds get a single summary. Nothing changed, no toast.
+ */
+export function announceAdds(before, after, { set = null } = {}) {
+  if (!before || !after || before.id !== after.id) return;
+  const old = new Map(before.items.map((i) => [i.id, i]));
+  const added = after.items.filter((i) => !old.has(i.id));
+  const raised = after.items.filter((i) => old.has(i.id) && !i.per_person && i.count > old.get(i.id).count);
+  const cards = after.category_ids.filter((c) => !before.category_ids.includes(c));
+  const members = after.member_ids.filter((u) => !before.member_ids.includes(u));
+  const supply = (i) => store.name('supplies', i.supply_id);
+  let message;
+  if (set) {
+    message = `Applied “${set}”: ${added.length ? `added ${plural(added.length, 'item')}` : 'nothing new to add'}.`;
+  } else if (added.length === 1 && !raised.length) {
+    const [i] = added;
+    message = `Added ${supply(i)} to ${store.name('categories', i.category_id)}${i.personal_to ? ', just for you' : ''}.`;
+  } else if (raised.length === 1 && !added.length) {
+    message = `${supply(raised[0])}: now ${raised[0].count} needed.`;
+  } else if (added.length || raised.length) {
+    message = [added.length && `Added ${plural(added.length, 'item')}`, raised.length && `raised ${plural(raised.length, 'count')}`]
+      .filter(Boolean)
+      .join(', ');
+    message = `${message[0].toUpperCase()}${message.slice(1)}.`;
+  } else if (cards.length) {
+    message = cards.length === 1 ? `Added the ${store.name('categories', cards[0])} card.` : `Added ${plural(cards.length, 'card')}.`;
+  } else if (members.length) {
+    message = `${members.map((u) => store.name('users', u)).join(', ')} joined the trip.`;
+  }
+  if (message) toast(message, 'success');
+}
+
+/**
+ * Run a removal on the open trip, then toast `message` with an Undo button that puts
+ * back what the server recorded (trip.removed). `isMine(removal)` picks our removal.
+ */
+export async function removeWithUndo(method, path, body, message, isMine) {
+  const trip = requireTrip();
+  if (!trip) return;
+  const updated = await api[method](`/trips/${trip.id}${path}`, body);
+  store.setTrip(updated);
+  const removal = [...(updated.removed ?? [])].reverse().find(isMine);
+  const undo = removal && {
+    label: 'Undo',
+    run: async () => {
+      const restored = await api.post(`/trips/${trip.id}/removed/${removal.id}/restore`);
+      if (store.trip?.id === trip.id) store.setTrip(restored);
+    },
+  };
+  toast(message, 'secondary', { action: undo });
+}
+
+/** Take items off the open trip (one undo for all of them). */
+export function removeItems(ids) {
+  const items = ids.map((id) => store.trip?.items.find((i) => i.id === id)).filter(Boolean);
+  if (!items.length) return;
+  const message = items.length === 1 ? `Removed ${store.name('supplies', items[0].supply_id)}.` : `Removed ${plural(items.length, 'item')}.`;
+  const wanted = new Set(items.map((i) => i.id));
+  return removeWithUndo('post', '/items/remove', { item_ids: [...wanted] }, message, (r) => r.items.some((i) => wanted.has(i.id)));
 }
 
 /** In the Mine view, what you add goes on your own list (only you see it). */
