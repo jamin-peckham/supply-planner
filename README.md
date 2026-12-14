@@ -90,7 +90,7 @@ Bootstrap 5.3.8 and Bootstrap Icons 1.13.2 are vendored in `static/vendor`. Ther
   docker compose -f docker-compose.dev.yml up --build
   ```
 
-- **Publish to Docker Hub** (linux/amd64, tagged `:<version>` and `:latest`):
+- **Publish to Docker Hub** (linux/amd64, tagged `:<version>` and `:latest`): automatic. Merging a version bump in `pyproject.toml` to `main` runs `.github/workflows/docker-publish.yml`, which builds and pushes the image (secret `DOCKERHUB_TOKEN` in the `dockerhub` environment, limited to `main`). To publish by hand instead:
 
   ```bash
   docker login
