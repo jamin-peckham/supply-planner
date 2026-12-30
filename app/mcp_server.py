@@ -133,6 +133,21 @@ def _resolve[T: BaseModel](repo: Repository[T], ref: str, label: str) -> T:
     raise ToolError(f"'{ref}' matches several {label}s: {names}. Use the exact name or id.")
 
 
+def _resolve_exact[T: BaseModel](repo: Repository[T], ref: str, label: str) -> T:
+    """Like `_resolve` without the partial-name fallback, for deletes that can't be undone."""
+    ref = ref.strip()
+    if obj := repo.get(ref):
+        return obj
+    key = ref.casefold()
+    matches = [o for o in repo.all() if o.display_name.casefold() == key and not getattr(o, "archived", False)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ToolError(f"No {label} is named '{ref}'.")
+    ids = ", ".join(m.id for m in matches)
+    raise ToolError(f"Several {label} entries are named '{ref}': {ids}. Use the id.")
+
+
 def _trip(db: Database, ref: str) -> Trip:
     return _resolve(db.trips, ref, "trip")
 
@@ -1182,6 +1197,39 @@ def delete_standard_set(standard_set: str) -> dict[str, Any]:
         sset = _resolve(db.standard_sets, standard_set, "standard set")
         svc.delete_standard_set(db, sset.id)
         return {"deleted": sset.display_name}
+
+
+@mcp.tool(annotations=REMOVE)
+@_tool_errors
+def delete_library_entry(kind: Literal["user", "category", "supply"], entries: list[str]) -> dict[str, Any]:
+    """Permanently remove users, categories or supplies from the library. Confirm with the person first.
+
+    entries: exact names (any case) or ids; partial names are refused. Nothing is deleted
+    unless every entry resolves. Standard sets have their own tool, delete_standard_set.
+
+    supply: deleted if unused; one still on a trip or standard set is archived instead, so
+    it leaves the library but stays where it is used (adding it by name restores it).
+    category: its supplies, trip items and set rows move to Uncategorized.
+    user: removed from every trip, dropping what they bring and their personal supplies.
+    """
+    db = get_db()
+    repo, delete = {
+        "user": (db.users, svc.delete_user),
+        "category": (db.categories, svc.delete_category),
+        "supply": (db.supplies, svc.delete_supply),
+    }[kind]
+    with db.lock:
+        found = {}
+        for ref in entries:
+            obj = _resolve_exact(repo, ref, kind)
+            if kind == "category" and obj.builtin:
+                raise svc.Invalid("The built-in Uncategorized category cannot be deleted")
+            found[obj.id] = obj
+        result: dict[str, Any] = {"deleted": [], "archived": []}
+        for obj in found.values():
+            outcome = delete(db, obj.id) or {}  # only supplies report archived vs deleted
+            result["archived" if outcome.get("archived") else "deleted"].append(obj.display_name)
+        return result
 
 
 @mcp.tool(annotations=WRITE)

@@ -492,3 +492,28 @@ def test_get_standard_set_hides_other_peoples_personal_supplies(seeded):
     assert everyone["cards"][0]["supplies"] == [{"name": "Pillow", "count": 1, "personal_to": "Bob"}]
     assert call("get_standard_set", standard_set="Sleep", viewer="Bob") == everyone
     assert call("get_standard_set", standard_set="Sleep", viewer="Alice Smith")["cards"][0]["supplies"] == []
+
+
+def test_delete_library_entries(seeded):
+    call("add_items", trip="Lake", items=[{"name": "Ladle", "category": "Kitchen"}])
+    call("create_supply", name="Plastic ladle")
+    call("create_supply", name="Soup pot", category="Kitchen")
+
+    # partial names are refused, and one bad entry deletes nothing
+    with pytest.raises(ToolError, match="No supply is named"):
+        call("delete_library_entry", kind="supply", entries=["Plastic ladle", "Soup"])
+    assert len(call("search_library", kind="supplies")) == 3
+
+    # unused is deleted, in-use is archived and stays on the trip
+    result = call("delete_library_entry", kind="supply", entries=["plastic ladle", "Ladle"])
+    assert result == {"deleted": ["Plastic ladle"], "archived": ["Ladle"]}
+    assert [s["name"] for s in call("search_library", kind="supplies")] == ["Soup pot"]
+    assert _find(call("get_trip", trip="Lake"), "Ladle")
+
+    call("delete_library_entry", kind="category", entries=["Kitchen"])
+    assert call("search_library", kind="supplies")[0]["default_category"] == "Uncategorized"
+    with pytest.raises(ToolError, match="built-in"):
+        call("delete_library_entry", kind="category", entries=["Uncategorized"])
+
+    call("delete_library_entry", kind="user", entries=["Bob"])
+    assert [u["name"] for u in call("search_library", kind="users")] == ["Alice Smith"]
