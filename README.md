@@ -21,7 +21,7 @@ A collaborative trip supply planner. Build a **library** of reusable building bl
 
 ## Using it
 
-- **Sidebar:** each section's **+** button creates an object of that type. Supplies are listed under their default category in **Categories & Supplies**, whose **+** offers a new category or a new supply (right-click a category for "New supply in this category…"). The **+** on an entry adds it to the open trip:
+- **Sidebar:** a menu of library sections. Opening one gives it the whole sidebar, with a **← Library** button on top to go back; the open section is remembered in the browser. On desktop, drag the sidebar's right edge to resize it (double-click resets). Each section's **+** button creates an object of that type. Supplies are listed under their default category in **Categories & Supplies**, whose **+** offers a new category or a new supply (right-click a category for "New supply in this category…"). The **+** on an entry adds it to the open trip:
   - **Trip:** opens it.
   - **User:** adds them as a member.
   - **Category:** adds a card.

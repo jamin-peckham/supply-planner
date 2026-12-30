@@ -11,11 +11,13 @@
     // Apply the color theme before first paint to avoid a flash.
     document.documentElement.dataset.bsTheme =
       matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    // Likewise restore a collapsed sidebar (desktop only; mobile uses the offcanvas).
+    // Likewise restore a collapsed or resized sidebar (desktop only; mobile uses the offcanvas).
     try {
       if (localStorage.getItem('supply-planner:sidebarCollapsed') === 'true') {
         document.documentElement.classList.add('sidebar-collapsed');
       }
+      const sidebarWidth = parseInt(localStorage.getItem('supply-planner:sidebarWidth'), 10);
+      if (sidebarWidth) document.documentElement.style.setProperty('--sp-sidebar-width', `${sidebarWidth}px`);
     } catch {}
   </script>
 </head>
@@ -30,19 +32,25 @@
   <div class="app">
     <aside class="offcanvas-lg offcanvas-start app-sidebar" tabindex="-1" id="sidebar" aria-labelledby="sidebarLabel">
       <div class="offcanvas-header">
+        <button type="button" class="btn btn-sm lib-back" data-lib-back><i class="bi bi-arrow-left"></i> Library</button>
         <h2 class="offcanvas-title h6" id="sidebarLabel">Library</h2>
         <button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#sidebar" aria-label="Close"></button>
       </div>
       <div class="sidebar-inner">
         <div class="brand d-none d-lg-flex">
-          <i class="bi bi-backpack2"></i><span class="brand-name">Supply Planner</span>
+          <button type="button" class="btn btn-sm lib-back" data-lib-back><i class="bi bi-arrow-left"></i> Library</button>
+          <i class="bi bi-backpack2 brand-logo"></i><span class="brand-name">Supply Planner</span>
           <button type="button" class="btn btn-icon ms-auto" id="sidebarToggle"></button>
         </div>
-        <label class="form-label small text-body-secondary mb-1" for="currentUser">I am</label>
-        <select id="currentUser" class="form-select form-select-sm mb-3"></select>
+        <div class="sidebar-user mb-3">
+          <label class="form-label small text-body-secondary mb-1" for="currentUser">I am</label>
+          <select id="currentUser" class="form-select form-select-sm"></select>
+        </div>
         <div id="library"></div>
-        <p class="sidebar-hint small text-body-secondary">Tip: drag entries onto the trip, use <i class="bi bi-plus-lg"></i> to add, right-click for more.</p>
+        <p class="sidebar-hint small text-body-secondary">Tip: open a section, then drag entries onto the trip, use <i class="bi bi-plus-lg"></i> to add, right-click for more.</p>
       </div>
+      <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-controls="sidebar"
+        aria-label="Resize sidebar" tabindex="0" title="Drag to resize, double-click to reset"></div>
     </aside>
 
     <main id="board" class="app-board" aria-live="polite"></main>

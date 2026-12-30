@@ -40,16 +40,117 @@ body {
 
 @media (min-width: 992px) {
   .app-sidebar {
-    width: var(--sp-sidebar-width);
-    flex: 0 0 var(--sp-sidebar-width);
-    overflow-y: auto;
+    position: relative;
+    width: min(var(--sp-sidebar-width), 50vw);
+    flex: 0 0 min(var(--sp-sidebar-width), 50vw);
+  }
+}
+
+/* Drag handle on the sidebar's right edge (desktop only; mobile uses the offcanvas). */
+.sidebar-resizer {
+  display: none;
+}
+
+@media (min-width: 992px) {
+  .sidebar-resizer {
+    display: block;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -4px;
+    width: 8px;
+    z-index: 5;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .sidebar-resizer::after {
+    content: '';
+    position: absolute;
+    inset: 0 3px;
+    transition: background 0.15s ease;
+  }
+
+  .sidebar-resizer:hover::after,
+  .sidebar-resizer:focus-visible::after,
+  .sidebar-resizing .sidebar-resizer::after {
+    background: var(--bs-primary);
+  }
+
+  .sidebar-resizer:focus {
+    outline: none;
+  }
+
+  .sidebar-collapsed .sidebar-resizer {
+    display: none;
+  }
+
+  .sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
   }
 }
 
 .sidebar-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0; /* below the offcanvas header on mobile, shrink instead of overflowing */
   padding: 1rem;
   width: 100%;
   overflow-y: auto;
+}
+
+/* With a library section open, it gets the whole sidebar: a back button replaces the
+   title, and everything unrelated to the section is hidden. */
+.app-sidebar:not(.in-section) .lib-back,
+.in-section .offcanvas-title,
+.in-section .brand-logo,
+.in-section .brand-name,
+.in-section .sidebar-user,
+.in-section .sidebar-hint,
+.in-section .lib-section:not(.is-open),
+.in-section .lib-open,
+.app-sidebar:not(.in-section) .lib-title {
+  display: none;
+}
+
+.lib-back {
+  margin-left: -0.5rem;
+  font-weight: 600;
+}
+
+.lib-back:hover {
+  background: var(--bs-secondary-bg);
+}
+
+.in-section .sidebar-inner {
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.in-section .brand {
+  margin-bottom: 0.5rem;
+}
+
+.in-section #library,
+.lib-section.is-open,
+.is-open .lib-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.in-section .lib-section {
+  border-bottom: 0;
+  padding: 0;
+}
+
+.is-open .lib-list {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 1rem;
 }
 
 .brand {
@@ -73,8 +174,13 @@ body {
   }
 
   .sidebar-collapsed .sidebar-inner > :not(.brand),
-  .sidebar-collapsed .brand-name {
+  .sidebar-collapsed .brand-name,
+  .sidebar-collapsed .lib-back {
     display: none !important;
+  }
+
+  .sidebar-collapsed .in-section .brand-logo {
+    display: inline-block;
   }
 
   .sidebar-collapsed .brand {
@@ -111,7 +217,7 @@ body {
   align-items: center;
 }
 
-.lib-toggle {
+.lib-open {
   flex: 1;
   display: flex;
   align-items: center;
@@ -125,8 +231,16 @@ body {
   border-radius: 0.375rem;
 }
 
-.lib-toggle:hover {
+.lib-open:hover {
   background: var(--bs-secondary-bg);
+}
+
+.lib-title {
+  flex: 1;
+  margin: 0;
+  padding: 0.4rem 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
 }
 
 .lib-chevron {
@@ -135,17 +249,13 @@ body {
   transition: transform 0.15s ease;
 }
 
-.lib-toggle[aria-expanded="true"] .lib-chevron {
-  transform: rotate(90deg);
-}
-
 .lib-count {
   font-weight: 500;
   font-size: 0.7rem;
 }
 
 .lib-body {
-  padding: 0.25rem 0 0.5rem 0.25rem;
+  padding: 0.25rem 0 0 0.25rem;
 }
 
 .lib-filter {
@@ -156,7 +266,6 @@ body {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 40vh;
   overflow-y: auto;
 }
 
@@ -211,10 +320,6 @@ body {
 .lib-entry-sub {
   color: var(--bs-secondary-color);
   font-size: 0.75rem;
-}
-
-.lib-section[data-section="category"] .lib-list {
-  max-height: 60vh;
 }
 
 .lib-cat-row {

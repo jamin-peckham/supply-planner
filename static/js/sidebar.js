@@ -1,5 +1,6 @@
-// Library sidebar: one collapsible section per object type; supplies are listed
-// under their default category in the Categories & Supplies section.
+// Library sidebar: a menu with one section per object type. Opening a section takes over
+// the whole sidebar, with a back button on top; supplies are listed under their default
+// category in the Categories & Supplies section.
 // [+] on a section header creates; [+] on an entry adds it to the open trip;
 // right-click opens the entry menu; entries can be dragged onto the board.
 import { addToTrip, createEntity, editEntity, entityMenu } from './actions.js';
@@ -90,8 +91,7 @@ const SUPPLY_ENTRY = {
   addTitle: () => (store.set ? 'Add to set (default category)' : 'Add to trip (default category)'),
 };
 
-const expanded = storage.get('sidebarExpanded', { trip: true, category: true });
-expanded.restock ??= true; // new section: open until someone collapses it
+let openSection = null; // type of the section filling the sidebar; null shows the menu
 const collapsedCats = new Set(storage.get('sidebarCollapsedCategories', []));
 const filters = {};
 
@@ -208,25 +208,100 @@ function initCollapseToggle() {
   sync();
 }
 
+const WIDTH = { min: 240, max: 640, initial: 300 }; // px; CSS also caps it at half the window
+
+/** Resize by dragging the right edge, or with the arrow keys on it; double-click resets. */
+function initResizer() {
+  const handle = document.getElementById('sidebarResizer');
+  const sidebar = document.getElementById('sidebar');
+  const limit = () => Math.max(WIDTH.min, Math.min(WIDTH.max, Math.floor(innerWidth / 2)));
+  let width = storage.get('sidebarWidth') || WIDTH.initial;
+  const apply = (px) => {
+    width = Math.round(Math.max(WIDTH.min, Math.min(limit(), px)));
+    document.documentElement.style.setProperty('--sp-sidebar-width', `${width}px`);
+    handle.setAttribute('aria-valuenow', width);
+  };
+  const save = () => storage.set('sidebarWidth', width);
+  handle.setAttribute('aria-valuemin', WIDTH.min);
+  handle.setAttribute('aria-valuemax', WIDTH.max);
+  handle.setAttribute('aria-valuenow', width);
+
+  let grab = null; // distance from the pointer to the sidebar's edge while dragging
+  // Otherwise the browser can start dragging a library entry next to the handle instead.
+  handle.addEventListener('mousedown', (e) => e.preventDefault());
+  handle.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    grab = sidebar.getBoundingClientRect().right - e.clientX;
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add('sidebar-resizing');
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (grab !== null) apply(e.clientX + grab);
+  });
+  handle.addEventListener('lostpointercapture', () => {
+    grab = null;
+    document.body.classList.remove('sidebar-resizing');
+    save();
+  });
+  handle.addEventListener('dblclick', () => {
+    apply(WIDTH.initial);
+    save();
+  });
+  handle.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -20, ArrowRight: 20 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    apply(sidebar.offsetWidth + step);
+    save();
+  });
+}
+
+/** Fill the sidebar with one section, or go back to the menu (null). Remembered in this browser. */
+function showSection(type) {
+  openSection = SECTIONS.some((s) => s.type === type) ? type : null;
+  storage.set('sidebarSection', openSection);
+  document.getElementById('sidebar').classList.toggle('in-section', !!openSection);
+  document.querySelectorAll('#library [data-section]').forEach((el) => {
+    const open = el.dataset.section === openSection;
+    el.classList.toggle('is-open', open);
+    el.querySelector('.lib-body').hidden = !open;
+  });
+}
+
+/** Navigate on a click, keeping keyboard focus on something visible. */
+function navigate(type) {
+  const from = openSection;
+  showSection(type);
+  const targets = type
+    ? document.querySelectorAll('[data-lib-back]') // one for desktop, one for the mobile header
+    : document.querySelectorAll(`[data-section="${from}"] .lib-open`);
+  [...targets].find((el) => el.offsetParent)?.focus();
+}
+
 export function initSidebar() {
   initCollapseToggle();
+  initResizer();
   const root = document.getElementById('library');
   root.innerHTML = SECTIONS.map(
     (s) => `<section class="lib-section" data-section="${s.type}">
       <div class="lib-header">
-        <button type="button" class="lib-toggle" aria-expanded="${!!expanded[s.type]}" data-act="toggle">
-          <i class="bi bi-chevron-right lib-chevron"></i><i class="bi ${s.icon}"></i>
+        <button type="button" class="lib-open" data-act="open">
+          <i class="bi ${s.icon}"></i>
           <span>${s.title}</span><span class="badge rounded-pill text-bg-secondary lib-count"${s.countTitle ? ` title="${s.countTitle}"` : ''}>0</span>
+          <i class="bi bi-chevron-right lib-chevron ms-auto"></i>
         </button>
+        <h2 class="lib-title"><i class="bi ${s.icon}"></i> ${s.title}</h2>
         ${s.noCreate ? '' : `<button type="button" class="btn btn-icon" data-act="create" title="${s.create ? 'New…' : `New ${s.title.replace(/s$/, '').toLowerCase()}`}" aria-label="Create">
           <i class="bi bi-plus-lg"></i></button>`}
       </div>
-      <div class="lib-body"${expanded[s.type] ? '' : ' hidden'}>
+      <div class="lib-body" hidden>
         <input type="search" class="form-control form-control-sm lib-filter" placeholder="Filter ${s.title.toLowerCase()}…" aria-label="Filter ${s.title}">
         <ul class="lib-list"></ul>
       </div>
     </section>`,
   ).join('');
+  showSection(storage.get('sidebarSection'));
+  document.querySelectorAll('[data-lib-back]').forEach((btn) => btn.addEventListener('click', () => navigate(null)));
 
   root.addEventListener('click', (e) => {
     const sectionEl = e.target.closest('[data-section]');
@@ -235,12 +310,8 @@ export function initSidebar() {
     const section = SECTIONS.find((s) => s.type === type);
     const actEl = e.target.closest('[data-act]');
     const act = actEl?.dataset.act;
-    if (act === 'toggle') {
-      const body = sectionEl.querySelector('.lib-body');
-      body.hidden = !body.hidden;
-      expanded[type] = !body.hidden;
-      sectionEl.querySelector('.lib-toggle').setAttribute('aria-expanded', String(!body.hidden));
-      storage.set('sidebarExpanded', expanded);
+    if (act === 'open') {
+      navigate(type);
     } else if (act === 'create') {
       if (section.create) {
         showContextMenu(actEl, section.create.map((c) => ({ ...c, action: () => createEntity(c.type) })));
