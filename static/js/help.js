@@ -25,7 +25,8 @@ const PAGES = [
   {
     title: 'Adding supplies',
     html: `<p class="mb-2"><i class="bi bi-plus-lg"></i> Type on a card's <em>Add supply…</em> box, or drag supplies, cards and sets
-        from the library onto the board. Greyed-out library entries are already on this trip.</p>
+        from the library onto the board. Tap a library section to open it, and
+        <i class="bi bi-arrow-left"></i> <em>Library</em> to go back. Greyed-out library entries are already on this trip.</p>
       <p class="mb-2">Adding something that's already on the card raises how many are needed instead of adding it twice.</p>
       <p class="help-foot"><i class="bi bi-arrow-counterclockwise"></i> Removed something by mistake? Press <strong>Undo</strong> on the message that pops up.</p>`,
   },
