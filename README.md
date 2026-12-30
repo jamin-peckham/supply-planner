@@ -64,7 +64,7 @@ claude mcp add --transport http supply-planner http://<host>:8085/mcp --header "
 ```
 
 - **`MCP_TOKEN`:** when set, `/mcp` requires `Authorization: Bearer <token>`. The web UI and REST API stay open either way.
-- **What MCP can't do:** library deletes (users, categories, supplies, sets) are deliberately left out. Trip-level removals are available.
+- **Library deletes:** `delete_library_entry` removes users, categories and supplies (exact name or id), and `delete_standard_set` removes sets. A supply that a trip or set still uses is archived instead. Trip-level removals are available too.
 
 ## Development
 
